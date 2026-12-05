@@ -161,23 +161,18 @@ console.log("\n提示词段落：");
 check("只注册了一段", on.sections.length === 1, String(on.sections.length));
 check("段落名固定", on.sections[0]?.name === SECTION_NAME, String(on.sections[0]?.name));
 check("段落排序固定", on.sections[0]?.order === DEFAULT_ORDER, String(on.sections[0]?.order));
-check("正文是按作用域解析的函数", typeof on.sections[0]?.text === "function");
-check(
-  "工具在作用域里时输出正文常量",
-  on.sections[0]?.text({ scope: undefined }) === SECTION_TEXT,
-);
+check("正文是静态文本", on.sections[0]?.text === SECTION_TEXT);
 
-// 工具不在作用域里，整段就该消失——这正是与内置工具段落一致的地方。
+// 段落内容不依赖工具是否在作用域里：没有 tools 的 ctx 也应注册出同样的正文。
 const blindSections = [];
 const blindCtx = {
-  tools: { get: () => undefined },
   systemPrompt: { section: (section) => blindSections.push(section) },
 };
 registerPromptSection(blindCtx, DEFAULT_ORDER)();
 check(
-  "工具不在作用域里时输出空串",
-  blindSections[0]?.text({ scope: undefined }) === "",
-  JSON.stringify(blindSections[0]?.text({ scope: undefined })),
+  "没有 tools 服务时也照样注册正文",
+  blindSections[0]?.text === SECTION_TEXT,
+  JSON.stringify(blindSections[0]?.text),
 );
 
 check("文本不含 needs", !SECTION_TEXT.includes("needs"));
@@ -216,6 +211,13 @@ check(
   SECTION_TEXT.includes("update") && SECTION_TEXT.includes("confirm"),
 );
 check(
+  "段落写明先有需求才有任务、先有任务才有步骤",
+  SECTION_TEXT.includes("先有已确认的需求") &&
+    SECTION_TEXT.includes("先有任务") &&
+    SECTION_TEXT.includes("结构先建好再动手"),
+  SECTION_TEXT,
+);
+check(
   "段落要求每完成一个节点调用一次 done",
   SECTION_TEXT.includes("每完成一个步骤") && SECTION_TEXT.includes("tree_task_done"),
 );
@@ -252,7 +254,7 @@ const again = makeHarness();
 apply(again.ctx, { enabled: true, rootDir: stateRoot() });
 check(
   "两次装配得到相同的正文",
-  again.sections[0]?.text({ scope: undefined }) === on.sections[0]?.text({ scope: undefined }) &&
+  again.sections[0]?.text === on.sections[0]?.text &&
     again.sections.length === 1,
 );
 

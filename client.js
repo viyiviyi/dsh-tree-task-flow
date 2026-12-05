@@ -155,6 +155,11 @@ window.__ModuleLoader__.load({
 			};
 		}
 
+		/** 面板上的笔记；接口缺字段时当空。 */
+		function notesOf(data) {
+			return Array.isArray(data && data.notes) ? data.notes : [];
+		}
+
 		/** 一条需求的进度分数：任务与步骤都算，放弃的两边都不算。 */
 		function countOf(row) {
 			let total = 0;
@@ -200,6 +205,7 @@ window.__ModuleLoader__.load({
 			"label.detail": "详情",
 			"label.tasks": "任务",
 			"label.summary": "总结",
+			"label.notes": "笔记 · {count}",
 			"action.pause": "暂停",
 			"action.resume": "继续",
 			"action.expand": "展开",
@@ -250,6 +256,7 @@ window.__ModuleLoader__.load({
 			"label.detail": "Detail",
 			"label.tasks": "Tasks",
 			"label.summary": "Summary",
+			"label.notes": "Notes · {count}",
 			"action.pause": "Pause",
 			"action.resume": "Resume",
 			"action.expand": "Expand",
@@ -311,6 +318,8 @@ window.__ModuleLoader__.load({
 			".dsh-ttf-iconText{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-size:12px;line-height:16px;white-space:nowrap}",
 			".dsh-ttf-body{max-height:264px;overflow-y:auto;padding:2px 8px 8px}",
 			".dsh-ttf-note{margin:4px 4px 6px;padding:6px 8px;border-radius:8px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-module-platform)}",
+			".dsh-ttf-noteItem{margin:2px 4px;padding:4px 8px;border-radius:8px;background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;white-space:pre-wrap;word-break:break-word}",
+			".dsh-ttf-noteKey{color:var(--dsw-alias-label-primary-dimmed);font-weight:500;margin-right:6px}",
 			".dsh-ttf-section{margin:8px 4px 2px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}",
 			".dsh-ttf-row{position:relative;box-sizing:border-box;display:flex;flex-direction:column;gap:2px;padding:6px 4px;border-radius:8px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px}",
 			".dsh-ttf-row:hover{background:var(--dsw-alias-interactive-bg-hover)}",
@@ -655,9 +664,10 @@ window.__ModuleLoader__.load({
 
 			const data = state.data;
 			const lists = listsOf(data);
+			const notes = notesOf(data);
 			const total = lists.active.length + lists.archived.length + lists.drafts.length;
-			// 一条需求都没有的会话，一个像素都不占。
-			if (total === 0) return null;
+			// 需求与笔记都没有的会话，一个像素都不占。
+			if (total === 0 && notes.length === 0) return null;
 
 			const held = data.paused === true || data.stopped === true;
 			const currentId = data.current || null;
@@ -672,7 +682,9 @@ window.__ModuleLoader__.load({
 					? shownRow.title
 					: lists.archived.length > 0
 						? t("label.archived")
-						: t("label.drafts");
+						: lists.drafts.length > 0
+							? t("label.drafts")
+							: t("label.notes", { count: notes.length });
 			const stateLabel = held
 				? t("state.paused")
 				: currentRow !== null
@@ -807,6 +819,22 @@ window.__ModuleLoader__.load({
 											null,
 											h("div", { className: "dsh-ttf-section" }, t("label.archived") + " · " + lists.archived.length),
 											lists.archived.map((row) => renderRow(row)),
+										)
+									: null,
+
+								notes.length > 0
+									? h(
+											"div",
+											null,
+											h("div", { className: "dsh-ttf-section" }, t("label.notes", { count: notes.length })),
+											notes.map((each) =>
+												h(
+													"div",
+													{ className: "dsh-ttf-noteItem", key: each.key },
+													h("span", { className: "dsh-ttf-noteKey" }, each.key + " (r" + each.rev + ")"),
+													each.text,
+												),
+											),
 										)
 									: null,
 

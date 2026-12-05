@@ -127,6 +127,11 @@ console.log("\n场景 1 · 十个工具的注册表与 schema");
     create.description.includes("草稿") && create.description.includes("confirm"),
     create.description,
   );
+  check(
+    "create 的说明写明需求是任务与步骤的容器",
+    create.description.includes("容器") && create.description.includes("挂在需求下面"),
+    create.description,
+  );
 
   const requirement = h.tools.get("tree_task_requirement");
   const actions = requirement.parameters.properties.action.enum.join(",");
@@ -165,6 +170,13 @@ console.log("\n场景 1 · 十个工具的注册表与 schema");
     plan.description,
   );
   check(
+    "plan 的说明写明 parentId 的层级与前置：需求下加任务、任务下加步骤，需求须已确认",
+    plan.description.includes("需求编号时加任务") &&
+      plan.description.includes("任务 id 时加步骤") &&
+      plan.description.includes("须已确认"),
+    plan.description,
+  );
+  check(
     "start 的说明要求调用前先读取文件与文档，并写明折叠范围",
     h.tools.get("tree_task_start").description.includes("调用前先读取") &&
       h.tools.get("tree_task_start").description.includes("折叠"),
@@ -184,6 +196,11 @@ console.log("\n场景 1 · 十个工具的注册表与 schema");
   check(
     "done 的说明要求每完成一个步骤调用一次，不合并",
     done.description.includes("每完成一个步骤调用一次") && done.description.includes("不要合并"),
+    done.description,
+  );
+  check(
+    "done 的说明写明先有需求才有任务、不要干完活再补建",
+    done.description.includes("先有需求才有任务") && done.description.includes("不要干完活再补建"),
     done.description,
   );
   check(

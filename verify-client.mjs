@@ -358,6 +358,7 @@ function dataWith(lists) {
     current: lists.current === undefined ? null : lists.current,
     paused: lists.paused === true,
     stopped: false,
+    notes: lists.notes || [],
   };
 }
 
@@ -477,6 +478,25 @@ console.log("\n需求条 · 草稿区与暂停：");
   check("没有进行中的需求：条上不再写「待开始」", !hasText(bar, "待开始"));
   check("没有进行中的需求：条上照最近那条的状态写「已完成」", hasText(bar, "已完成"));
   check("没有进行中的需求：条上照最近那条显示标题", hasText(bar, "标题 R1"));
+}
+
+console.log("\n需求条 · 笔记：");
+
+{
+  const data = dataWith({ active: [row("R1")], notes: [{ key: "构建入口", text: "用 build.ps1", rev: 3 }] });
+  const open = renderDock(data, { open: true });
+  check("展开态列出笔记", hasText(open, "构建入口") && hasText(open, "用 build.ps1"));
+  check("笔记带上修订号", hasText(open, "(r3)"));
+  check("小节标题写着笔记条数", hasText(open, "笔记 · 1"));
+
+  const only = dataWith({ notes: [{ key: "偏好", text: "别用缩写", rev: 1 }] });
+  const bar = renderDock(only, { open: false });
+  check("只有笔记没有需求时条目还在", bar !== null);
+  check("只有笔记时条上写的是笔记", hasText(bar, "笔记 · 1"));
+  check("只有笔记时展开能看到正文", hasText(renderDock(only, { open: true }), "别用缩写"));
+
+  const none = renderDock(dataWith({ active: [row("R1")] }), { open: true });
+  check("没有笔记时不显示笔记小节", !hasText(none, "笔记 ·"));
 }
 
 console.log("\n插件配置页：");

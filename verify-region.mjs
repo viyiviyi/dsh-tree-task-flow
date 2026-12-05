@@ -696,7 +696,7 @@ console.log("\n场景 17b · 需求折完之后，每个 step 都不能再空折
   check("那次 create 的调用与返回都还在", session.live().includes(c.call) && session.live().includes(c.result));
 }
 
-console.log("\n场景 18 · 通告不带笔记，笔记只走 tree_task_note 的返回");
+console.log("\n场景 18 · 通告带上区间里写过或改过的笔记");
 {
   const session = makeSession();
   boot(session);
@@ -709,16 +709,24 @@ console.log("\n场景 18 · 通告不带笔记，笔记只走 tree_task_note 的
   const firstNotes = [{ key: "构建入口", text: "用 build.ps1", rev: 1, at: 1, seq: noteSeq }];
   foldOnce(ctx, session, planWith(), storeWithNotes(firstNotes));
   const first = lastNotice(session);
-  check("第一次折叠的通告里没有笔记段",
-    first !== null && !first.text.includes("笔记") && !first.text.includes("构建入口"),
+  check("第一次折叠的通告带上笔记",
+    first !== null &&
+      first.text.includes("这段里写过或改过的笔记：") &&
+      first.text.includes("· 构建入口 (r1)：用 build.ps1"),
     JSON.stringify(first?.text));
 
   work(session, 1);
+  const noteSeq2 = session.live()[session.live().length - 1];
   doneFor(session, "R1", "d2");
-  foldOnce(ctx, session, planWith(), storeWithNotes(firstNotes));
+  // 需求级折叠把旧通告一起收走：笔记从旧通告正文里捡回来，
+  // 同一名字以修订号大的那份为准。
+  const secondNotes = [{ key: "构建入口", text: "改用 build2.ps1", rev: 2, at: 2, seq: noteSeq2 }];
+  foldOnce(ctx, session, planWith(), storeWithNotes(secondNotes));
   const second = lastNotice(session);
-  check("需求级折叠把那条旧通告收走，新通告同样不带笔记",
-    second !== null && !second.text.includes("笔记") && !second.text.includes("构建入口"),
+  check("需求级折叠从旧通告捡回笔记，并带上新值",
+    second !== null &&
+      second.text.includes("· 构建入口 (r2)：改用 build2.ps1") &&
+      !second.text.includes("用 build.ps1"),
     JSON.stringify(second?.text));
   check("上下文里仍然只有一条通告", countNotices(session) === 1);
   check("create 还在", session.live().includes(c.call));

@@ -246,6 +246,40 @@ console.log("\n落盘与跨重启：");
   }
 }
 
+console.log("\n面板接口顺带回传笔记：");
+
+{
+  const root = tempRoot();
+  try {
+    const store = createStore(root);
+    store.writePlan(SESSION, makePlan());
+    store.writeNotes(SESSION, {
+      version: 1,
+      updatedAt: 1,
+      items: [{ key: "构建入口", text: "用 build.ps1", rev: 2, at: 1, seq: 3 }],
+    });
+    const harness = makeHarness();
+    apply(harness.ctx, { rootDir: root });
+    const tree = await call(routeOf(harness, "/tree"), {
+      url: `/dsh-tree-task-flow/tree?sessionId=${SESSION}`,
+    });
+    check(
+      "笔记随 /tree 一起回传",
+      Array.isArray(tree.body?.notes) && tree.body.notes.length === 1,
+      JSON.stringify(tree.body?.notes),
+    );
+    check(
+      "回传的是面板要的字段",
+      tree.body?.notes?.[0]?.key === "构建入口" &&
+        tree.body?.notes?.[0]?.text === "用 build.ps1" &&
+        tree.body?.notes?.[0]?.rev === 2,
+      JSON.stringify(tree.body?.notes?.[0]),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 // ---------------------------------------------------------------- 优先级
 
 console.log("\n优先级：界面改过的 > profile 的 config > 默认值：");
