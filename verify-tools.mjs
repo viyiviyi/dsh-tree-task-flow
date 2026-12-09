@@ -380,6 +380,18 @@ console.log("\n场景 5 · 归档与前置");
 
   const list = await call(h, "s1", "tree_task_status", {});
   check("归档后活跃剩一条、已归档一条", list.includes("archived:") && !list.includes("archived: []") && list.includes("乙"), list);
+  check(
+    "归档的未完成需求在列表里写「已归档」，只有活跃那条还写「进行中」",
+    list.includes("status: 已归档") && list.split("status: 进行中").length - 1 === 1,
+    list,
+  );
+
+  const archivedDetail = await call(h, "s1", "tree_task_status", { ids: ["R1"] });
+  check(
+    "查一条已归档的未完成需求：状态也是「已归档」",
+    archivedDetail.includes("status: 已归档") && archivedDetail.includes("archived: true"),
+    archivedDetail,
+  );
 
   const again = await call(h, "s1", "tree_task_requirement", { id: "R1", action: "archive" });
   check("重复归档说「本来就是归档状态」", again.includes("本来就是归档状态"), again);
