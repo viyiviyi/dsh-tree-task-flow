@@ -260,6 +260,15 @@ console.log("\n场景 2 · 提出需求（草稿）");
     withTasks,
   );
   check("带任务也还是草稿", plan2.goals[0].status === "draft");
+
+  const draftDone = await call(h, "s1", "tree_task_done", { id: "R1", result: "做完了" });
+  check(
+    "done 对草稿返回下一步的 confirm 调用",
+    draftDone.includes("还是草稿") &&
+      draftDone.includes("tree_task_requirement action=confirm id=R1") &&
+      draftDone.includes("再调用 tree_task_done"),
+    draftDone,
+  );
 }
 
 // ---------------------------------------------------------------- 场景 3
@@ -497,7 +506,13 @@ console.log("\n场景 7 · 完成任务与需求时的提示");
   check("完成需求必须有总结", noSummary.includes("没有完成"), noSummary);
 
   const summary = await call(h, "s1", "tree_task_done", { id: "R1", result: "做完了，坑在 README" });
-  check("需求完成时返回固定句式与结果", summary.includes("R1 需求已完成，结果：") && summary.includes("做完了，坑在 README"), summary);
+  check(
+    "需求完成时返回固定句式，结果不再重复",
+    summary.includes("R1 需求已完成。") &&
+      !summary.includes("已完成，结果：") &&
+      !summary.includes("做完了，坑在 README"),
+    summary,
+  );
   const saved = h.plans.get("s1").goals[0];
   check(
     "总结落进 result，状态 done",
@@ -512,7 +527,12 @@ console.log("\n场景 8 · 放弃与删除");
 {
   const h = makeHarness();
   await call(h, "s1", "tree_task_create", { detail: "x" });
-  await call(h, "s1", "tree_task_requirement", { id: "R1", action: "confirm", title: "甲" });
+  const confirmed = await call(h, "s1", "tree_task_requirement", { id: "R1", action: "confirm", title: "甲" });
+  check(
+    "confirm 的返回只报版本，不拼需求详情",
+    confirmed.includes("已确认 R1 为正式需求（v1）") && !confirmed.includes("requirement:"),
+    confirmed,
+  );
   await call(h, "s1", "tree_task_plan", { parentId: "R1", children: [{ title: "任务一" }] });
   const taskId = h.plans.get("s1").goals[0].tasks[0].id;
 
@@ -644,10 +664,19 @@ console.log("\n场景 10 · 笔记");
   await call(h, "s1", "tree_task_note", { key: "偏好", text: "回答简短" });
 
   const all = await call(h, "s1", "tree_task_note", {});
-  check("不给参数就是查全部", all.includes("笔记 2 条") && all.includes("构建入口") && all.includes("偏好"), all);
+  check("不给参数就是查全部，输出是 YAML",
+    all.includes("notes: # 全部 2 条") &&
+      all.includes("  - key: 构建入口") &&
+      all.includes("    rev: 2") &&
+      all.includes("    text: 用 build.ps1 -Release") &&
+      all.includes("  - key: 偏好"),
+    all);
+  check("查询结果里没有 Markdown 的列表符号", !all.includes("- **"), all);
 
   const found = await call(h, "s1", "tree_task_note", { query: "Release" });
-  check("按关键词查", found.includes("构建入口") && !found.includes("偏好"), found);
+  check("按关键词查，抬头写明条件",
+    found.includes("notes: # 匹配「Release」1 条") && found.includes("构建入口") && !found.includes("偏好"),
+    found);
 
   const empty = await call(h, "s2", "tree_task_note", {});
   check("没有笔记时给写法的提示", empty.includes("还没有笔记"), empty);
