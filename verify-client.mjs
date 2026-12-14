@@ -8,12 +8,12 @@
  * 验证的是**装配与接线**与需求条的三件事，不是视觉效果：
  *
  *   1. 模块身份、挂载点（dock + plugins.bundle.config）、样式注入、中英文键集一致；
- *   2. 看：两个列表 + 待确认草稿、当前那条的进度、缺前置、待确认变动；
+ *   2. 看：底部四个页签（进行中 / 已完成 / 已归档 / 笔记）+ 待确认草稿、当前那条的进度、缺前置、待确认变动；
  *   3. 改：编辑态出三个输入框与「确认变更」；新建需求只产出草稿；
  *   4. 归档的**延迟渲染**：点了之后行留在原地、按钮变「取消归档」；
  *   5. 插件配置页：两个开关、`aria-checked` 跟着接口走、写的时候全禁用、summary 视图返回 null。
  *
- * 假 react 不实现真实的 hook 语义：`TaskTreeDock` 的八个 useState 初值由用例
+ * 假 react 不实现真实的 hook 语义：`TaskTreeDock` 的九个 useState 初值由用例
  * 直接注入（`dockPreset`），`useEffect` 不执行——所以渲染不碰 fetch。
  *
  * 跑：node verify-client.mjs
@@ -362,7 +362,7 @@ function dataWith(lists) {
   };
 }
 
-/** 八个 hook 的初值：state / open / busy / note / overrides / expandedId / editingId / drafting。 */
+/** 九个 hook 的初值：state / open / busy / note / overrides / expandedId / editingId / drafting / tab。 */
 function preset(data, extra) {
   return [
     { loading: false, data },
@@ -373,6 +373,7 @@ function preset(data, extra) {
     (extra && extra.expandedId) || null,
     (extra && extra.editingId) || null,
     (extra && extra.drafting) === true,
+    (extra && extra.tab) || "running",
   ];
 }
 
@@ -420,6 +421,62 @@ console.log("\n需求条 · 收起与展开：");
   check("有待确认变动时不给「归档」按钮（先让 AI 处理）", byAria(open, "归档").length === 0);
 }
 
+console.log("\n需求条 · 底部页签与标题排版：");
+
+{
+  const data = dataWith({
+    active: [row("R1"), row("R2", { status: "done" })],
+    drafts: [row("R3", { status: "draft", title: "待确认的草稿" })],
+    archived: [row("R4", { archived: true })],
+    notes: [{ key: "构建入口", text: "用 build.ps1", rev: 1 }],
+  });
+  const open = renderDock(data, { open: true });
+  const tabs = findAll(open, (node) => node.props !== undefined && node.props.role === "tab");
+  check("底部有四个页签", tabs.length === 4, String(tabs.length));
+  check(
+    "四个页签依次是 进行中 / 已完成 / 已归档 / 笔记",
+    tabs.map((each) => textOf(each).replace(/\s*\d+$/u, "")).join("/") === "进行中/已完成/已归档/笔记",
+    tabs.map((each) => textOf(each)).join(" | "),
+  );
+  check("进行中页签的计数把待确认草稿一起算（2）", /进行中\s*2/u.test(textOf(tabs[0])), textOf(tabs[0]));
+  check("默认停在「进行中」", tabs[0].props["aria-selected"] === true && tabs[1].props["aria-selected"] === false);
+  const body = findAll(open, (node) => classOf(node).includes("dsh-ttf-body"))[0];
+  check("进行中页不列已完成的需求", hasText(body, "标题 R1") && !hasText(body, "标题 R2"));
+
+  const doneView = renderDock(data, { open: true, tab: "done" });
+  const doneTabs = findAll(doneView, (node) => node.props !== undefined && node.props.role === "tab");
+  const doneBody = findAll(doneView, (node) => classOf(node).includes("dsh-ttf-body"))[0];
+  check("切到「已完成」：只列已完成的需求", hasText(doneBody, "标题 R2") && !hasText(doneBody, "标题 R1"));
+  check("切到「已完成」：页签高亮跟着换", doneTabs[1].props["aria-selected"] === true && doneTabs[0].props["aria-selected"] === false);
+
+  const archivedView = renderDock(data, { open: true, tab: "archived" });
+  const archivedBody = findAll(archivedView, (node) => classOf(node).includes("dsh-ttf-body"))[0];
+  check("切到「已归档」：列出归档的需求", hasText(archivedBody, "标题 R4") && !hasText(archivedBody, "标题 R1"));
+
+  const emptyDone = renderDock(dataWith({ active: [row("R1")] }), { open: true, tab: "done" });
+  check("已完成页空着时给空状态", hasText(emptyDone, "还没有已完成的需求"));
+
+  const emptyArchived = renderDock(dataWith({ active: [row("R1")] }), { open: true, tab: "archived" });
+  check("已归档页空着时给空状态", hasText(emptyArchived, "没有已归档的需求"));
+}
+
+{
+  const data = dataWith({ active: [row("R1")], current: "R1" });
+  const open = renderDock(data, { open: true });
+  const titleLines = findAll(open, (node) => classOf(node).includes("dsh-ttf-rowTitleLine") && hasText(node, "标题 R1"));
+  check("需求标题单独占一排", titleLines.length === 1, String(titleLines.length));
+  const line = titleLines[0];
+  check(
+    "标题那一排里没有状态药丸、也没有操作按钮",
+    line !== undefined && !hasClass(line, "dsh-ttf-pill") && findAll(line, (node) => node.type === "button").length === 0,
+  );
+  const metas = findAll(open, (node) => classOf(node).includes("dsh-ttf-rowMeta"));
+  check(
+    "状态与操作挪到紧接的下一排",
+    metas.length >= 1 && hasClass(metas[0], "dsh-ttf-pill") && findAll(metas[0], (node) => node.type === "button").length >= 1,
+  );
+}
+
 console.log("\n需求条 · 归档的延迟渲染：");
 
 {
@@ -430,7 +487,7 @@ console.log("\n需求条 · 归档的延迟渲染：");
   check("按钮立刻变成「取消归档」", byAria(afterClick, "取消归档").length === 1, textOf(afterClick));
 
   const archivedData = dataWith({ archived: [row("R1", { archived: true })] });
-  const nextOpen = renderDock(archivedData, { open: true });
+  const nextOpen = renderDock(archivedData, { open: true, tab: "archived" });
   check("下次打开才按新状态渲染到「已归档」小节", hasText(nextOpen, "已归档"));
   check("已归档的行给的是「取消归档」按钮", byAria(nextOpen, "取消归档").length === 1);
 }
@@ -484,7 +541,7 @@ console.log("\n需求条 · 笔记：");
 
 {
   const data = dataWith({ active: [row("R1")], notes: [{ key: "构建入口", text: "用 build.ps1", rev: 3 }] });
-  const open = renderDock(data, { open: true });
+  const open = renderDock(data, { open: true, tab: "notes" });
   check("展开态列出笔记", hasText(open, "构建入口") && hasText(open, "用 build.ps1"));
   check("笔记带上修订号", hasText(open, "(r3)"));
   check("小节标题写着笔记条数", hasText(open, "笔记 · 1"));
@@ -493,10 +550,10 @@ console.log("\n需求条 · 笔记：");
   const bar = renderDock(only, { open: false });
   check("只有笔记没有需求时条目还在", bar !== null);
   check("只有笔记时条上写的是笔记", hasText(bar, "笔记 · 1"));
-  check("只有笔记时展开能看到正文", hasText(renderDock(only, { open: true }), "别用缩写"));
+  check("只有笔记时展开能看到正文", hasText(renderDock(only, { open: true, tab: "notes" }), "别用缩写"));
 
-  const none = renderDock(dataWith({ active: [row("R1")] }), { open: true });
-  check("没有笔记时不显示笔记小节", !hasText(none, "笔记 ·"));
+  const none = renderDock(dataWith({ active: [row("R1")] }), { open: true, tab: "notes" });
+  check("没有笔记时笔记页给空状态", hasText(none, "还没有笔记"));
 }
 
 console.log("\n插件配置页：");

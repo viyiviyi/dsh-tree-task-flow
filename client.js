@@ -206,6 +206,14 @@ window.__ModuleLoader__.load({
 			"label.tasks": "任务",
 			"label.summary": "总结",
 			"label.notes": "笔记 · {count}",
+			"tab.running": "进行中",
+			"tab.done": "已完成",
+			"tab.archived": "已归档",
+			"tab.notes": "笔记",
+			"empty.running": "没有进行中的需求。",
+			"empty.done": "还没有已完成的需求。",
+			"empty.archived": "没有已归档的需求。",
+			"empty.notes": "还没有笔记。写一条用 tree_task_note。",
 			"action.pause": "暂停",
 			"action.resume": "继续",
 			"action.expand": "展开",
@@ -257,6 +265,14 @@ window.__ModuleLoader__.load({
 			"label.tasks": "Tasks",
 			"label.summary": "Summary",
 			"label.notes": "Notes · {count}",
+			"tab.running": "Active",
+			"tab.done": "Done",
+			"tab.archived": "Archived",
+			"tab.notes": "Notes",
+			"empty.running": "Nothing in progress.",
+			"empty.done": "Nothing finished yet.",
+			"empty.archived": "Nothing archived.",
+			"empty.notes": "No notes yet. Write one with tree_task_note.",
 			"action.pause": "Pause",
 			"action.resume": "Resume",
 			"action.expand": "Expand",
@@ -355,6 +371,15 @@ window.__ModuleLoader__.load({
 			".dsh-ttf-switchOn{background:var(--dsw-alias-state-business-primary,#4d6bfe);border-color:transparent}",
 			".dsh-ttf-switchKnob{position:absolute;top:1px;left:1px;width:14px;height:14px;border-radius:999px;background:#fff;transition:left .12s}",
 			".dsh-ttf-switchOn .dsh-ttf-switchKnob{left:15px}",
+			".dsh-ttf-rowTitleLine{display:flex;align-items:center;gap:6px;min-width:0}",
+			".dsh-ttf-rowMeta{display:flex;align-items:center;gap:6px;min-width:0}",
+			".dsh-ttf-rowMeta .dsh-ttf-actions{margin-left:auto}",
+			".dsh-ttf-empty{padding:8px;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}",
+			".dsh-ttf-tabs{display:flex;align-items:center;gap:2px;border-top:.5px solid var(--dsw-alias-border-l1);padding:4px 6px}",
+			".dsh-ttf-tab{box-sizing:border-box;flex:1;height:26px;padding:0 8px;border:none;border-radius:8px;background:0 0;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap}",
+			".dsh-ttf-tab:hover{background:var(--dsw-alias-interactive-bg-hover)}",
+			".dsh-ttf-tabActive{background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-primary);font-weight:500}",
+			".dsh-ttf-tabCount{font-size:11px;line-height:14px;opacity:.7}",
 		].join("\n");
 
 		function ensureStyles() {
@@ -497,7 +522,12 @@ window.__ModuleLoader__.load({
 			);
 		}
 
-		/** 一条需求。 */
+		/**
+		 * 一条需求。
+		 *
+		 * 标题独占一排：先读到的应该是「这条要做什么」，编号跟在标题前面；
+		 * 状态、进度与操作放下一排。两样挤在一排时，标题被药丸和按钮切得只剩一小段。
+		 */
 		function RequirementRow({ row, isCurrent, expanded, busy, onToggle, onStart, onArchive, onEdit, t }) {
 			const counts = countOf(row);
 			return h(
@@ -505,34 +535,42 @@ window.__ModuleLoader__.load({
 				{ className: "dsh-ttf-row" },
 				h(
 					"div",
-					{ className: "dsh-ttf-rowHead" },
-					h(StatusPill, { row, t }),
+					{ className: "dsh-ttf-rowTitleLine" },
 					h("span", { className: "dsh-ttf-tag" }, row.id),
 					h(
 						"span",
 						{ className: "dsh-ttf-rowTitle", onClick: onToggle, title: row.title },
 						row.title || "（还没有标题）",
 					),
+				),
+				h(
+					"div",
+					{ className: "dsh-ttf-rowMeta" },
+					h(StatusPill, { row, t }),
 					isCurrent ? h("span", { className: "dsh-ttf-tag dsh-ttf-tagWarn" }, t("label.current")) : null,
 					counts.total > 0
 						? h("span", { className: "dsh-ttf-progress" }, counts.done + "/" + counts.total)
 						: null,
-					row.status === "pending" && !row.pending
-						? h(IconButton, { iconBase: "IconPlayOutline", label: t("action.start"), disabled: busy, onClick: onStart })
-						: null,
-					row.pending
-						? null
-						: h(IconButton, {
-								iconBase: row.archived ? "IconUndoOutline" : "IconArchiveOutline",
-								label: row.archived ? t("action.unarchive") : t("action.archive"),
-								disabled: busy,
-								onClick: onArchive,
-							}),
-					h(IconButton, {
-						iconBase: expanded ? "IconChevronUpOutline" : "IconChevronDownOutline",
-						label: expanded ? t("action.collapse") : t("action.open"),
-						onClick: onToggle,
-					}),
+					h(
+						"div",
+						{ className: "dsh-ttf-actions" },
+						row.status === "pending" && !row.pending
+							? h(IconButton, { iconBase: "IconPlayOutline", label: t("action.start"), disabled: busy, onClick: onStart })
+							: null,
+						row.pending
+							? null
+							: h(IconButton, {
+									iconBase: row.archived ? "IconUndoOutline" : "IconArchiveOutline",
+									label: row.archived ? t("action.unarchive") : t("action.archive"),
+									disabled: busy,
+									onClick: onArchive,
+								}),
+						h(IconButton, {
+							iconBase: expanded ? "IconChevronUpOutline" : "IconChevronDownOutline",
+							label: expanded ? t("action.collapse") : t("action.open"),
+							onClick: onToggle,
+						}),
+					),
 				),
 				row.intro ? h("div", { className: "dsh-ttf-rowIntro" }, row.intro) : null,
 				expanded
@@ -604,6 +642,8 @@ window.__ModuleLoader__.load({
 			const [expandedId, setExpandedId] = useState(null);
 			const [editingId, setEditingId] = useState(null);
 			const [drafting, setDrafting] = useState(false);
+			/** 底部页签：running / done / archived / notes。 */
+			const [tab, setTab] = useState("running");
 
 			const reload = useCallback(async () => {
 				if (!sessionId) {
@@ -730,6 +770,155 @@ window.__ModuleLoader__.load({
 				});
 			};
 
+			// 四个页签：进行中（含待确认的草稿）、已完成、已归档、笔记。
+			// 「进行中」按 status 分：done 的去已完成，其余（含放弃的留痕）留在这里——
+			// 放弃的需求本来就在活跃列表里，扔到哪一页都不合适，让它带着「已放弃」药丸留着。
+			const running = lists.active.filter((row) => row.status !== "done");
+			const finished = lists.active.filter((row) => row.status === "done");
+
+			const renderMaybeEditing = (row) =>
+				editingId === row.id
+					? h(EditForm, {
+							key: row.id,
+							row,
+							busy,
+							t,
+							onCancel: () => setEditingId(null),
+							onSubmit: async (patch) => {
+								await act(Object.assign({ action: "pending", id: row.id }, patch));
+								setEditingId(null);
+							},
+						})
+					: renderRow(row);
+
+			const draftRows =
+				lists.drafts.length > 0
+					? h(
+							"div",
+							null,
+							h("div", { className: "dsh-ttf-section" }, t("label.drafts") + " · " + lists.drafts.length),
+							lists.drafts.map((row) =>
+								h(
+									"div",
+									{ className: "dsh-ttf-row", key: row.id },
+									h(
+										"div",
+										{ className: "dsh-ttf-rowTitleLine" },
+										h("span", { className: "dsh-ttf-tag" }, row.id),
+										h("span", { className: "dsh-ttf-rowTitle" }, row.title || "（还没有标题）"),
+									),
+									h("div", { className: "dsh-ttf-rowMeta" }, h(StatusPill, { row, t })),
+									h("div", { className: "dsh-ttf-note" }, t("note.draft")),
+								),
+							),
+						)
+					: null;
+
+			const newDraftEntry = drafting
+				? h(DraftForm, {
+						busy,
+						t,
+						onCancel: () => setDrafting(false),
+						onSubmit: async (patch) => {
+							await act(Object.assign({ action: "draft" }, patch));
+							setDrafting(false);
+						},
+					})
+				: h(
+						"div",
+						{ className: "dsh-ttf-formActions" },
+						h(
+							"button",
+							{ type: "button", className: "dsh-ttf-btn", disabled: busy, onClick: () => setDrafting(true) },
+							t("action.newRequirement"),
+						),
+					);
+
+			const tabBody = h(
+				"div",
+				{ className: "dsh-ttf-body" },
+				held ? h("div", { className: "dsh-ttf-note" }, t("note.paused")) : null,
+
+				tab === "running"
+					? h(
+							"div",
+							null,
+							h("div", { className: "dsh-ttf-section" }, t("label.requirements", { count: running.length })),
+							running.length > 0
+								? running.map((row) => renderMaybeEditing(row))
+								: h("div", { className: "dsh-ttf-empty" }, t("empty.running")),
+							draftRows,
+							newDraftEntry,
+						)
+					: null,
+
+				tab === "done"
+					? h(
+							"div",
+							null,
+							h("div", { className: "dsh-ttf-section" }, t("label.requirements", { count: finished.length })),
+							finished.length > 0
+								? finished.map((row) => renderMaybeEditing(row))
+								: h("div", { className: "dsh-ttf-empty" }, t("empty.done")),
+						)
+					: null,
+
+				tab === "archived"
+					? h(
+							"div",
+							null,
+							h("div", { className: "dsh-ttf-section" }, t("label.archived") + " · " + lists.archived.length),
+							lists.archived.length > 0
+								? lists.archived.map((row) => renderRow(row))
+								: h("div", { className: "dsh-ttf-empty" }, t("empty.archived")),
+						)
+					: null,
+
+				tab === "notes"
+					? h(
+							"div",
+							null,
+							h("div", { className: "dsh-ttf-section" }, t("label.notes", { count: notes.length })),
+							notes.length > 0
+								? notes.map((each) =>
+										h(
+											"div",
+											{ className: "dsh-ttf-noteItem", key: each.key },
+											h("span", { className: "dsh-ttf-noteKey" }, each.key + " (r" + each.rev + ")"),
+											each.text,
+										),
+									)
+								: h("div", { className: "dsh-ttf-empty" }, t("empty.notes")),
+						)
+					: null,
+			);
+
+			const tabCounts = {
+				running: running.length + lists.drafts.length,
+				done: finished.length,
+				archived: lists.archived.length,
+				notes: notes.length,
+			};
+			const tabBar = h(
+				"div",
+				{ className: "dsh-ttf-tabs", role: "tablist" },
+				["running", "done", "archived", "notes"].map((key) =>
+					h(
+						"button",
+						{
+							key,
+							type: "button",
+							role: "tab",
+							"aria-selected": tab === key,
+							className: "dsh-ttf-tab" + (tab === key ? " dsh-ttf-tabActive" : ""),
+							onClick: () => setTab(key),
+						},
+						h("span", { className: "dsh-ttf-tabLabel" }, t("tab." + key)),
+						h("span", { className: "dsh-ttf-tabCount" }, String(tabCounts[key])),
+					),
+				),
+			);
+
 			return h(
 				"div",
 				{ className: "dsh-ttf-dock", "aria-label": t("nav") },
@@ -762,103 +951,8 @@ window.__ModuleLoader__.load({
 						),
 					),
 					note ? h("div", { className: "dsh-ttf-note" }, note) : null,
-					open
-						? h(
-								"div",
-								{ className: "dsh-ttf-body" },
-								held ? h("div", { className: "dsh-ttf-note" }, t("note.paused")) : null,
-
-								lists.active.length > 0
-									? h(
-											"div",
-											null,
-											h("div", { className: "dsh-ttf-section" }, t("label.requirements", { count: lists.active.length })),
-											lists.active.map((row) =>
-												editingId === row.id
-													? h(EditForm, {
-															key: row.id,
-															row,
-															busy,
-															t,
-															onCancel: () => setEditingId(null),
-															onSubmit: async (patch) => {
-																await act(Object.assign({ action: "pending", id: row.id }, patch));
-																setEditingId(null);
-															},
-														})
-													: renderRow(row),
-											),
-										)
-									: null,
-
-								lists.drafts.length > 0
-									? h(
-											"div",
-											null,
-											h("div", { className: "dsh-ttf-section" }, t("label.drafts") + " · " + lists.drafts.length),
-											lists.drafts.map((row) =>
-												h(
-													"div",
-													{ className: "dsh-ttf-row", key: row.id },
-													h(
-														"div",
-														{ className: "dsh-ttf-rowHead" },
-														h(StatusPill, { row, t }),
-														h("span", { className: "dsh-ttf-tag" }, row.id),
-														h("span", { className: "dsh-ttf-rowTitle" }, row.title || "（还没有标题）"),
-													),
-													h("div", { className: "dsh-ttf-note" }, t("note.draft")),
-												),
-											),
-										)
-									: null,
-
-								lists.archived.length > 0
-									? h(
-											"div",
-											null,
-											h("div", { className: "dsh-ttf-section" }, t("label.archived") + " · " + lists.archived.length),
-											lists.archived.map((row) => renderRow(row)),
-										)
-									: null,
-
-								notes.length > 0
-									? h(
-											"div",
-											null,
-											h("div", { className: "dsh-ttf-section" }, t("label.notes", { count: notes.length })),
-											notes.map((each) =>
-												h(
-													"div",
-													{ className: "dsh-ttf-noteItem", key: each.key },
-													h("span", { className: "dsh-ttf-noteKey" }, each.key + " (r" + each.rev + ")"),
-													each.text,
-												),
-											),
-										)
-									: null,
-
-								drafting
-									? h(DraftForm, {
-											busy,
-											t,
-											onCancel: () => setDrafting(false),
-											onSubmit: async (patch) => {
-												await act(Object.assign({ action: "draft" }, patch));
-												setDrafting(false);
-											},
-										})
-									: h(
-											"div",
-											{ className: "dsh-ttf-formActions" },
-											h(
-												"button",
-												{ type: "button", className: "dsh-ttf-btn", disabled: busy, onClick: () => setDrafting(true) },
-												t("action.newRequirement"),
-											),
-										),
-							)
-						: null,
+					open ? tabBody : null,
+					open ? tabBar : null,
 				),
 			);
 		}
