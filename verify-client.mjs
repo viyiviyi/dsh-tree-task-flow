@@ -425,7 +425,11 @@ console.log("\n需求条 · 底部页签与标题排版：");
 
 {
   const data = dataWith({
-    active: [row("R1"), row("R2", { status: "done" })],
+    active: [
+      row("R1"),
+      row("R2", { status: "done", completedAt: 10, updatedAt: 10 }),
+      row("R5", { status: "done", completedAt: 90, updatedAt: 90 }),
+    ],
     drafts: [row("R3", { status: "draft", title: "待确认的草稿" })],
     archived: [row("R4", { archived: true })],
     notes: [{ key: "构建入口", text: "用 build.ps1", rev: 1 }],
@@ -438,23 +442,28 @@ console.log("\n需求条 · 底部页签与标题排版：");
     tabs.map((each) => textOf(each).replace(/\s*\d+$/u, "")).join("/") === "进行中/已完成/已归档/笔记",
     tabs.map((each) => textOf(each)).join(" | "),
   );
-  check("进行中页签的计数把待确认草稿一起算（2）", /进行中\s*2/u.test(textOf(tabs[0])), textOf(tabs[0]));
+  check("进行中页签的计数把待确认草稿和最近完成那条一起算（3）", /进行中\s*3/u.test(textOf(tabs[0])), textOf(tabs[0]));
   check("默认停在「进行中」", tabs[0].props["aria-selected"] === true && tabs[1].props["aria-selected"] === false);
   const body = findAll(open, (node) => classOf(node).includes("dsh-ttf-body"))[0];
-  check("进行中页不列已完成的需求", hasText(body, "标题 R1") && !hasText(body, "标题 R2"));
+  check("进行中页不列更早完成的需求", hasText(body, "标题 R1") && !hasText(body, "标题 R2"));
+  check("进行中页留着最近完成的那条", hasText(body, "标题 R5"));
+  check("最近完成那条在列表里仍显示「已完成」", findAll(body, (node) => classOf(node).includes("dsh-ttf-pillDone")).length === 1);
 
   const doneView = renderDock(data, { open: true, tab: "done" });
   const doneTabs = findAll(doneView, (node) => node.props !== undefined && node.props.role === "tab");
   const doneBody = findAll(doneView, (node) => classOf(node).includes("dsh-ttf-body"))[0];
-  check("切到「已完成」：只列已完成的需求", hasText(doneBody, "标题 R2") && !hasText(doneBody, "标题 R1"));
+  check("切到「已完成」：列更早完成的那条，不含最近完成与进行中的", hasText(doneBody, "标题 R2") && !hasText(doneBody, "标题 R5") && !hasText(doneBody, "标题 R1"));
   check("切到「已完成」：页签高亮跟着换", doneTabs[1].props["aria-selected"] === true && doneTabs[0].props["aria-selected"] === false);
 
   const archivedView = renderDock(data, { open: true, tab: "archived" });
   const archivedBody = findAll(archivedView, (node) => classOf(node).includes("dsh-ttf-body"))[0];
   check("切到「已归档」：列出归档的需求", hasText(archivedBody, "标题 R4") && !hasText(archivedBody, "标题 R1"));
 
-  const emptyDone = renderDock(dataWith({ active: [row("R1")] }), { open: true, tab: "done" });
-  check("已完成页空着时给空状态", hasText(emptyDone, "还没有已完成的需求"));
+  const onlyLatest = dataWith({ active: [row("R1"), row("R6", { status: "done", completedAt: 7 })] });
+  const onlyLatestBody = findAll(renderDock(onlyLatest, { open: true }), (node) => classOf(node).includes("dsh-ttf-body"))[0];
+  check("只有一条已完成的需求时，它留在进行中页", hasText(onlyLatestBody, "标题 R6"));
+  const emptyDone = renderDock(onlyLatest, { open: true, tab: "done" });
+  check("只有那条最近完成时，已完成页是空的", hasText(emptyDone, "还没有已完成的需求"));
 
   const emptyArchived = renderDock(dataWith({ active: [row("R1")] }), { open: true, tab: "archived" });
   check("已归档页空着时给空状态", hasText(emptyArchived, "没有已归档的需求"));

@@ -771,10 +771,23 @@ window.__ModuleLoader__.load({
 			};
 
 			// 四个页签：进行中（含待确认的草稿）、已完成、已归档、笔记。
-			// 「进行中」按 status 分：done 的去已完成，其余（含放弃的留痕）留在这里——
-			// 放弃的需求本来就在活跃列表里，扔到哪一页都不合适，让它带着「已放弃」药丸留着。
-			const running = lists.active.filter((row) => row.status !== "done");
-			const finished = lists.active.filter((row) => row.status === "done");
+			// 「进行中」按 status 分，但**最近完成的那一条例外**：done 的照旧搬去已完成，
+			// 最近完成的这条留在进行中页、带着「已完成」药丸——刚做完就要翻列表找总结，
+			// 是反人类的。等下一个需求完成、它不再是「最近那条」，才搬走。
+			// 放弃的留痕（status 是 dropped）本来就在活跃列表里，也留在这里，带着「已放弃」药丸。
+			const doneRows = lists.active.filter((row) => row.status === "done");
+			const whenOf = (row) => (typeof row.completedAt === "number" ? row.completedAt : row.updatedAt || 0);
+			let latestDoneId = null;
+			let latestDoneAt = -Infinity;
+			for (const row of doneRows) {
+				const at = whenOf(row);
+				if (latestDoneId === null || at > latestDoneAt) {
+					latestDoneId = row.id;
+					latestDoneAt = at;
+				}
+			}
+			const running = lists.active.filter((row) => row.status !== "done" || row.id === latestDoneId);
+			const finished = lists.active.filter((row) => row.status === "done" && row.id !== latestDoneId);
 
 			const renderMaybeEditing = (row) =>
 				editingId === row.id
