@@ -129,7 +129,7 @@ function tempRoot() {
   return mkdtempSync(join(tmpdir(), "tt-verify-settings-"));
 }
 
-/** 一份"还有进行中的子任务"的计划：两个开关的判据都要求它。 */
+/** 一份"还有进行中的步骤"的计划：两个开关的判据都要求它。 */
 function makePlan() {
   return {
     version: 2,
@@ -138,7 +138,7 @@ function makePlan() {
     goals: [
       {
         id: "g-1",
-        title: "目标",
+        title: "需求",
         status: "pending",
         tasks: [
           {

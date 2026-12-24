@@ -417,7 +417,7 @@ check("重复归档：值不变，changed 是 false", () => {
 
 console.log("场景 8 · 前置");
 
-check("设前置：找不到的目标、自指、成环都拒绝", () => {
+check("设前置：找不到的需求、自指、成环都拒绝", () => {
   const plan = emptyPlan();
   addDraft(plan, {}, T0);
   confirmRequirement(plan, "R1", { title: "一" }, T0);
@@ -520,7 +520,7 @@ check("全部结束 → 收尾一句；草稿不算没完成", () => {
   return result.hints.some((line) => line.includes("需求全部完成"));
 });
 
-check("任务完成时：还剩几个 / 都完了 / 一个都没有", () => {
+check("任务完成时：还剩几个 / 都完了不再另说一句 / 一个都没有", () => {
   const { plan, requirement, taskA, taskB } = fixture();
   const first = taskCompletionHints(requirement);
   complete(plan, taskA.id, "A 好了", T0);
@@ -531,7 +531,7 @@ check("任务完成时：还剩几个 / 都完了 / 一个都没有", () => {
   return (
     first[0].includes("2 个任务") &&
     stillOne[0].includes("还剩 1 个任务") &&
-    allDone[0].includes("可以写总结并完成它") &&
+    allDone.length === 0 &&
     empty.length === 0
   );
 });
@@ -617,10 +617,10 @@ check("需求里能由一个任务反查到它所属的需求", () => {
 
 console.log("场景 11 · 旧数据补齐");
 
-check("旧版目标读进来补一条 v1，by 是 migrated，标题简介详情都在", () => {
+check("旧版需求读进来补一条 v1，by 是 migrated，标题简介详情都在", () => {
   const legacy = {
     id: "g-abc",
-    title: "老目标",
+    title: "老需求",
     detail: "老说明",
     status: "pending",
     createdAt: T0,
@@ -639,13 +639,13 @@ check("旧版目标读进来补一条 v1，by 是 migrated，标题简介详情�
 });
 
 check("补齐是幂等的：补两次不会多一条版本", () => {
-  const legacy = { id: "g-abc", title: "老目标", status: "pending", tasks: [] };
+  const legacy = { id: "g-abc", title: "老需求", status: "pending", tasks: [] };
   normalizeRequirement(legacy);
   normalizeRequirement(legacy);
   return legacy.versions.length === 1;
 });
 
-check("新草稿的 versions: [] 不会被当成旧目标补出迁移版本", () => {
+check("新草稿的 versions: [] 不会被当成旧需求补出迁移版本", () => {
   const draft = { id: "R1", title: "", intro: "", detail: "", status: "draft", versions: [], tasks: [] };
   normalizeRequirement(draft);
   return draft.versions.length === 0;
@@ -669,7 +669,7 @@ check("草稿经 store 读回来、确认之后版本号是 v1（不是 v2）", 
 });
 
 check("旧 id（g-xxx）照样能被当成需求查出来", () => {
-  const legacy = { id: "g-abc", title: "老目标", status: "pending", tasks: [] };
+  const legacy = { id: "g-abc", title: "老需求", status: "pending", tasks: [] };
   normalizeRequirement(legacy);
   const plan = { version: 3, goals: [legacy] };
   return requirementOf(plan, "g-abc") === legacy && listActive(plan).length === 1;
@@ -773,7 +773,7 @@ check("笔记按会话落盘：两个会话互不串，重开还能读到", () =
   }
 });
 
-check("计划落盘后重读：需求补上了版本历史，旧目标也能读", () => {
+check("计划落盘后重读：需求补上了版本历史，旧需求也能读", () => {
   const root = mkdtempSync(join(tmpdir(), "ttf-plan-"));
   try {
     const store = createStore(root);
@@ -785,7 +785,7 @@ check("计划落盘后重读：需求补上了版本历史，旧目标也能读"
     // 手写一份旧版计划：没有 versions / intro / archived 这些字段
     store.writePlan("s-legacy", {
       version: 2,
-      goals: [{ id: "g-old", title: "老目标", detail: "老说明", status: "pending", tasks: [] }],
+      goals: [{ id: "g-old", title: "老需求", detail: "老说明", status: "pending", tasks: [] }],
     });
 
     const reread = store.readPlan("s-plan");

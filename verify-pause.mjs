@@ -12,7 +12,7 @@
  *   6. 「被按住」落盘：暂停写 held/<sessionId>.json，重启（新进程、内存全空）
  *      之后 isPaused 仍为真，闸门照样拦得住。
  *   7. 跨重启的那次继续：进程里没有 waiter 可放行时，退一步用 `agent.followup()`
- *      把 idle 的会话推起来——拿到 agent、且计划里还有进行中的子任务时才推；
+ *      把 idle 的会话推起来——拿到 agent、且计划里还有进行中的步骤时才推；
  *      常规（本进程内挂着的）继续**绝不**推消息。
  *   8. **点「继续」是无条件的**：不管此刻有没有 waiter、agent 忙不忙、推没推动，
  *      「被按住」都必须当场解除。旧实现只在"闸门恰好挂着一个"的那一瞬间才算数，
@@ -98,7 +98,7 @@ function makeRoot() {
   return mkdtempSync(join(tmpdir(), "tt-verify-pause-"));
 }
 
-/** 一份"还有进行中的子任务"的计划，用来判断跨重启的继续该不该唤醒。 */
+/** 一份"还有进行中的步骤"的计划，用来判断跨重启的继续该不该唤醒。 */
 function makePlan() {
   return {
     version: 2,
@@ -107,7 +107,7 @@ function makePlan() {
     goals: [
       {
         id: "g-1",
-        title: "目标",
+        title: "需求",
         status: "pending",
         tasks: [
           {
@@ -480,7 +480,7 @@ console.log("\n跨重启的那次继续：把 idle 会话推起来：");
 }
 
 {
-  // 目标还在、任务也还开着，只是**还没拆子任务**：这是"待拆分"，不是收尾。
+  // 需求还在、任务也还开着，只是**还没拆步骤**：这是"待拆分"，不是收尾。
   // 实机上就是这么卡住的：任务挂着没拆，点继续什么都不会发生。
   const root = makeRoot();
   try {
@@ -493,7 +493,7 @@ console.log("\n跨重启的那次继续：把 idle 会话推起来：");
     const { pause } = makeHarness({ store, agents });
     const outcome = pause.resume("s-28");
     check(
-      "任务还没拆子任务也要唤醒",
+      "任务还没拆步骤也要唤醒",
       outcome.woke === true && agents.followed.length === 1,
       JSON.stringify(outcome),
     );
@@ -509,7 +509,7 @@ console.log("\n跨重启的那次继续：把 idle 会话推起来：");
 }
 
 {
-  // 检查点：任务下的子任务都结束了、任务自己还开着——要模型拍板，同样得唤醒。
+  // 检查点：任务下的步骤都结束了、任务自己还开着——要模型拍板，同样得唤醒。
   const root = makeRoot();
   try {
     const store = createStore(root);

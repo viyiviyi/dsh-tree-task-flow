@@ -134,7 +134,8 @@ function toolCall(session, name, args, id, resultText) {
   ).seq;
   const result = session.append(
     "tool/result",
-    { message: { content: [{ type: "tool-result", toolCallId: id, content: [{ type: "text", text: resultText ?? `${name} 的返回` }] }] } },
+    // 真实会话里的工具结果：调用编号在 message 上，正文是 text 块（不是 tool-result 包一层）。
+    { message: { role: "tool", toolCallId: id, content: [{ type: "text", text: resultText ?? `${name} 的返回` }] } },
     { surfaceOp: "append" },
   ).seq;
   return { call, result };
@@ -142,7 +143,7 @@ function toolCall(session, name, args, id, resultText) {
 
 /** 四个边界调用。 */
 const create = (session, id, requirement = "R1") =>
-  toolCall(session, "tree_task_create", { title: "目标" }, id, `已记下需求草稿 ${requirement}。`);
+  toolCall(session, "tree_task_create", { title: "需求" }, id, `已记下需求草稿 ${requirement}。`);
 const start = (session, id) => toolCall(session, "tree_task_start", { id: "R1" }, id);
 const plan = (session, id) => toolCall(session, "tree_task_plan", { parentId: "g-1" }, id);
 const done = (session, id) => toolCall(session, "tree_task_done", { id: "s-1", result: "结果" }, id);
@@ -623,7 +624,7 @@ function doneFor(session, nodeId, callId) {
   ).seq;
   const result = session.append(
     "tool/result",
-    { message: { content: [{ type: "tool-result", toolCallId: callId, content: [{ type: "text", text: `tree_task_done 的返回` }] }] } },
+    { message: { role: "tool", toolCallId: callId, content: [{ type: "text", text: `tree_task_done 的返回` }] } },
     { surfaceOp: "append" },
   ).seq;
   return { call, result };
@@ -739,6 +740,28 @@ console.log("\n场景 17b · 需求折完之后，每个 step 都不能再空折
     foldOnce(ctx, session, planWith(), storeWithNotes()) === false && countNotices(session) === 1,
     `surface = ${JSON.stringify(session.live())}`);
   check("那次 create 的调用与返回都还在", session.live().includes(c.call) && session.live().includes(c.result));
+}
+
+console.log("\n场景 17c · 需求整条全是工具调用、没有一段正文，也要收");
+{
+  // 生产现场就是这样：确认、开工、建计划、完成，一路只有工具调用，
+  // 没有 assistant 的正文。照「只数正文」判会永远判成没内容，整条收不走。
+  const session = makeSession();
+  boot(session);
+  const c = create(session, "c1", "R1");
+  writeRequirement(session, "confirm", "w1");
+  start(session, "s1");
+  plan(session, "p1");
+  const d = doneFor(session, "R1", "d1");
+
+  const range = foldRange(session, planWith());
+  check(
+    "只有调用没有正文：照样从 create 之后收起",
+    range !== null && range.from === session.live().indexOf(c.result) + 1,
+    `range=${JSON.stringify(range)}`,
+  );
+  check("照折，只留一条通告", foldOnce(ctx, session, planWith(), storeWithNotes()) === true && countNotices(session) === 1);
+  check("create 与需求 done 的调用返回还在", session.live().includes(c.call) && session.live().includes(d.call) && session.live().includes(d.result));
 }
 
 console.log("\n场景 18 · 通告带上区间里写过或改过的笔记");

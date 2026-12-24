@@ -161,9 +161,9 @@ function makeSession(id) {
 const root = mkdtempSync(join(tmpdir(), "tt-verify-interrupt-"));
 const store = createStore(root);
 
-/** 建一棵"进行中"的计划树：目标是开放的、任务下有未完成步骤。 */
+/** 建一棵"进行中"的计划树：需求是开放的、任务下有未完成步骤。 */
 function seedPlan(sessionId) {
-  const plan = createPlan({ title: "验证目标", tasks: [{ title: "任务一" }] });
+  const plan = createPlan({ title: "验证需求", tasks: [{ title: "任务一" }] });
   addChildren(plan, plan.goals[0].tasks[0].id, [{ title: "步骤一" }, { title: "步骤二" }]);
   store.writePlan(sessionId, plan);
   return plan;

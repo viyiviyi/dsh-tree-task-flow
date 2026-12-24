@@ -43,11 +43,11 @@ function makeRoot() {
   return mkdtempSync(join(tmpdir(), "tt-verify-auto-"));
 }
 
-/** 一份"还有进行中的子任务"的计划：activePath().step 非空才值得续行。 */
+/** 一份"还有进行中的步骤"的计划：activePath().step 非空才值得续行。 */
 function planWithOpenStep() {
-  const plan = createPlan({ title: "目标", tasks: [{ title: "任务" }] }, 1000);
+  const plan = createPlan({ title: "需求", tasks: [{ title: "任务" }] }, 1000);
   const [task] = plan.goals[0].tasks;
-  addChildren(plan, task.id, [{ title: "子任务一" }, { title: "子任务二" }], 1000);
+  addChildren(plan, task.id, [{ title: "步骤一" }, { title: "步骤二" }], 1000);
   return plan;
 }
 

@@ -512,7 +512,11 @@ console.log("\n场景 7 · 完成任务与需求时的提示");
   check("完成一个任务时提示还剩几个", first.includes("还剩 1 个任务"), first);
 
   const last = await call(h, "s1", "tree_task_done", { id: taskB.id, result: "乙完成" });
-  check("任务都完了，提示可以写总结", last.includes("可以写总结并完成它"), last);
+  check(
+    "任务都完了：只由检查点给一次下一步，不叠加「可以写总结」那句",
+    last.includes("请确认需求 R1 是否完成") && !last.includes("任务都完了") && !last.includes("可以写总结"),
+    last,
+  );
 
   const noSummary = await call(h, "s1", "tree_task_done", { id: "R1", result: "   " });
   check("完成需求必须有总结", noSummary.includes("没有完成"), noSummary);
