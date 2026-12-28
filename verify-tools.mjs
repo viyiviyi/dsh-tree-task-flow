@@ -237,8 +237,14 @@ console.log("\n场景 2 · 提出需求（草稿）");
   const text = await call(h, "s1", "tree_task_create", { detail: "用户说：把菜单改成深色" });
 
   check("create 返回草稿编号", text.includes("R1"), text);
-  check("create 说明确认前仍是草稿", text.includes("仍是草稿"), text);
-  check("create 指向 update 补正文与 confirm 确认", text.includes("update") && text.includes("confirm"), text);
+  check("create 提示：当前还是草稿，不能开始", text.includes("当前还是草稿，不能开始"), text);
+  check(
+    "create 提示：必要时先和用户沟通明确需求，确认后才能正式开始",
+    text.includes("如有必要，请和用户沟通明确需求后再确认需求") &&
+      text.includes("确认需求后才能正式开始。") &&
+      !text.includes("下一步："),
+    text,
+  );
 
   const plan = h.plans.get("s1");
   check(
@@ -263,10 +269,11 @@ console.log("\n场景 2 · 提出需求（草稿）");
 
   const draftDone = await call(h, "s1", "tree_task_done", { id: "R1", result: "做完了" });
   check(
-    "done 对草稿返回下一步的 confirm 调用",
+    "done 对草稿给出可选的确认路径，而不是命令式下一步",
     draftDone.includes("还是草稿") &&
-      draftDone.includes("tree_task_requirement action=confirm id=R1") &&
-      draftDone.includes("再调用 tree_task_done"),
+      draftDone.includes("可先调用 tree_task_requirement action=confirm id=R1 确认") &&
+      draftDone.includes("再用 tree_task_done 完成。") &&
+      !draftDone.includes("下一步："),
     draftDone,
   );
 }
@@ -279,7 +286,11 @@ console.log("\n场景 3 · 确认草稿成正式需求");
   await call(h, "s1", "tree_task_create", { detail: "原话" });
 
   const noTitle = await call(h, "s1", "tree_task_requirement", { id: "R1", action: "confirm" });
-  check("confirm 缺标题被拒", noTitle.includes("没有确认") && noTitle.includes("标题"), noTitle);
+  check(
+    "confirm 缺标题被拒，并说明可在 confirm 时传入 title",
+    noTitle.includes("没有确认") && noTitle.includes("标题") && noTitle.includes("可在 confirm 时传入 title（不超过 50 字）。"),
+    noTitle,
+  );
 
   const tooLong = await call(h, "s1", "tree_task_requirement", {
     id: "R1",
@@ -295,6 +306,13 @@ console.log("\n场景 3 · 确认草稿成正式需求");
     intro: "菜单太亮，改成深色",
   });
   check("confirm 成功并报版本 v1", okText.includes("v1"), okText);
+  check(
+    "confirm 的提示：开始前需查阅必要信息后再 start，变更需求需再与用户确认",
+    okText.includes("开始前需要查阅需求相关文件、文档等必要信息后，再调用 tree_task_start id=R1 开始工作") &&
+      okText.includes("如有必要变更需求，需再次与用户确认。") &&
+      !okText.includes("下一步："),
+    okText,
+  );
 
   const plan = h.plans.get("s1");
   check(
@@ -324,12 +342,24 @@ console.log("\n场景 4 · 改需求（AI 改 / 确认用户改动 / 退回）")
   });
   check("update 改正文后回到草稿，不升版", updated.includes("仍是草稿") && updated.includes("第二版"), updated);
   check(
+    "update 回到草稿后提示可用 confirm 确认",
+    updated.includes("要确认时可调用 tree_task_requirement action=confirm id=R1。") && !updated.includes("下一步："),
+    updated,
+  );
+  check(
     "update 后状态是草稿、版本仍是一条",
     h.plans.get("s1").goals[0].status === "draft" && h.plans.get("s1").goals[0].versions.length === 1,
   );
 
   const reconfirmed = await call(h, "s1", "tree_task_requirement", { id: "R1", action: "confirm" });
   check("再次 confirm 生成 v2", reconfirmed.includes("v2"), reconfirmed);
+  check(
+    "再次 confirm（未开工）同样提示查阅必要信息后再 start",
+    reconfirmed.includes("开始前需要查阅需求相关文件、文档等必要信息后，再调用 tree_task_start id=R1 开始工作") &&
+      reconfirmed.includes("如有必要变更需求，需再次与用户确认。") &&
+      !reconfirmed.includes("下一步："),
+    reconfirmed,
+  );
 
   // 造一份"用户提交的暂定版本"：工具层没有这个动作，那是面板按钮，直接改状态。
   const plan = h.plans.get("s1");
@@ -351,6 +381,12 @@ console.log("\n场景 4 · 改需求（AI 改 / 确认用户改动 / 退回）")
     question: "「夜间」指配色还是自动切换？",
   });
   check("question 把疑问记下来", questioned.includes("等用户改"), questioned);
+  check(
+    "question 提示：可询问用户，回复调整后再 confirmChange 确认",
+    questioned.includes("可询问用户；等用户回复并调整后，再用 tree_task_requirement action=confirmChange 确认。") &&
+      !questioned.includes("下一步："),
+    questioned,
+  );
   check("question 不升版", h.plans.get("s1").goals[0].versions.length === 2);
 
   const confirmed = await call(h, "s1", "tree_task_requirement", {
@@ -358,6 +394,13 @@ console.log("\n场景 4 · 改需求（AI 改 / 确认用户改动 / 退回）")
     action: "confirmChange",
   });
   check("confirmChange 转正并报 v3", confirmed.includes("v3"), confirmed);
+  check(
+    "confirmChange（未开工）提示查阅必要信息后再 start，不重复要求与用户确认变更",
+    confirmed.includes("开始前需要查阅需求相关文件、文档等必要信息后，再调用 tree_task_start id=R1 开始工作。") &&
+      !confirmed.includes("如有必要变更需求") &&
+      !confirmed.includes("下一步："),
+    confirmed,
+  );
   check(
     "转正后正文是用户改的那一版，by 记 user",
     h.plans.get("s1").goals[0].intro.includes("用户自己改的") && h.plans.get("s1").goals[0].versions[2].by === "user",
@@ -433,6 +476,12 @@ console.log("\n场景 6 · 任务与步骤");
     children: [{ title: "任务一" }, { title: "任务二" }],
   });
   check("给需求加任务报「任务」", added.includes("added_tasks:") && added.includes("任务一"), added);
+  check(
+    "加任务后（未开工）提示：可按需给任务加步骤、可用 start、完成后可用 done",
+    added.includes("任务下可按需再用 tree_task_plan（parentId 填任务 id）添加步骤；开始这条需求可用 tree_task_start id=R1；步骤完成后可用 tree_task_done 记录结果。") &&
+      !added.includes("下一步："),
+    added,
+  );
   check("返回只给这条需求的进度，不是整个列表", added.includes("R1") && !added.includes("需求列表"));
 
   const plan = h.plans.get("s1");
@@ -442,6 +491,12 @@ console.log("\n场景 6 · 任务与步骤");
     children: [{ title: "步骤一" }],
   });
   check("给任务加步骤报「步骤」", steps.includes("added_steps:") && steps.includes("步骤一"), steps);
+  check(
+    "加步骤后（未开工）提示：可用 start、步骤完成后可用 done 记录结果",
+    steps.includes("开始这条需求可用 tree_task_start id=R1；步骤完成后可用 tree_task_done 记录结果。") &&
+      !steps.includes("下一步："),
+    steps,
+  );
 
   const stepId = h.plans.get("s1").goals[0].tasks[0].steps[0].id;
   const tooDeep = await call(h, "s1", "tree_task_plan", { parentId: stepId, children: [{ title: "更深" }] });
@@ -460,6 +515,11 @@ console.log("\n场景 6 · 任务与步骤");
 
   const rename = await call(h, "s1", "tree_task_update", { id: taskA.id, title: "任务一（改名）" });
   check("update 能改任务标题", rename.includes("title"), rename);
+  check(
+    "改任务标题恢复原样，不附下一步提示",
+    !rename.includes("检查点") && !rename.includes("接下来需要进行") && rename.includes("任务一（改名）"),
+    rename,
+  );
 
   const refuseRequirement = await call(h, "s1", "tree_task_update", { id: "R1", title: "改需求" });
   check("update 拒绝改需求（要留版本历史）", refuseRequirement.includes("tree_task_requirement"), refuseRequirement);
@@ -490,6 +550,12 @@ console.log("\n场景 6b · 开始需求");
   check("步骤的 result 缩进在该步骤节点内（与 status 同级）",
     text.includes("\n          result: 这一步做了"), text);
   check("记下开始时间", typeof h.plans.get("s1").goals[0].startedAt === "number");
+  check(
+    "start 返回附可选提示：任务与步骤可拆分，每完成一步/任务/需求调一次 done",
+    text.includes("任务与步骤都是可选的拆分方式：需要时可用 tree_task_plan 添加任务（parentId=R1）或步骤（parentId 填任务 id）；每完成一个步骤、任务或需求调用一次 tree_task_done。") &&
+      !text.includes("下一步："),
+    text,
+  );
   check("找不到的需求开工被拒", (await call(h, "s1", "tree_task_start", { id: "R9" })).includes("找不到需求"));
 
   await call(h, "s1", "tree_task_done", { id: "R1", result: "做完了" });
@@ -498,6 +564,95 @@ console.log("\n场景 6b · 开始需求");
 }
 
 // ---------------------------------------------------------------- 场景 7
+
+console.log("\n场景 6c · 提示随状态变化");
+{
+  const h = makeHarness();
+  const created = await call(h, "s5", "tree_task_create", { title: "导出的需求" });
+  check(
+    "create 即使带了标题，也提示草稿不能开始、必要时先与用户沟通确认",
+    created.includes("当前还是草稿，不能开始") &&
+      created.includes("如有必要，请和用户沟通明确需求后再确认需求；确认需求后才能正式开始。") &&
+      !created.includes("下一步："),
+    created,
+  );
+
+  const confirmed = await call(h, "s5", "tree_task_requirement", { id: "R1", action: "confirm" });
+  check(
+    "首次确认：开始前需查阅必要信息后 start，变更需求需再与用户确认",
+    confirmed.includes("开始前需要查阅需求相关文件、文档等必要信息后，再调用 tree_task_start id=R1 开始工作，如有必要变更需求，需再次与用户确认。") &&
+      !confirmed.includes("下一步："),
+    confirmed,
+  );
+
+  const started = await call(h, "s5", "tree_task_start", { id: "R1" });
+  check(
+    "开工返回：任务与步骤是可选的拆分方式，每完成一步/任务/需求调一次 done",
+    started.includes("任务与步骤都是可选的拆分方式：需要时可用 tree_task_plan 添加任务（parentId=R1）或步骤（parentId 填任务 id）；每完成一个步骤、任务或需求调用一次 tree_task_done。"),
+    started,
+  );
+
+  const addedTasks = await call(h, "s5", "tree_task_plan", { parentId: "R1", children: [{ title: "任务甲" }] });
+  check(
+    "已开工加任务：提示可按需给任务加步骤，完成后可用 done",
+    addedTasks.includes("任务下可按需再用 tree_task_plan（parentId 填任务 id）添加步骤；步骤完成后可用 tree_task_done 记录结果。") &&
+      !addedTasks.includes("tree_task_start") &&
+      !addedTasks.includes("下一步："),
+    addedTasks,
+  );
+
+  const taskId = h.plans.get("s5").goals[0].tasks[0].id;
+  const addedSteps = await call(h, "s5", "tree_task_plan", { parentId: taskId, children: [{ title: "步骤甲" }] });
+  check(
+    "已开工加步骤：提示步骤完成后可用 done 记录结果",
+    addedSteps.includes("步骤完成后可用 tree_task_done 记录结果。") &&
+      !addedSteps.includes("tree_task_start") &&
+      !addedSteps.includes("下一步："),
+    addedSteps,
+  );
+
+  const updated = await call(h, "s5", "tree_task_requirement", { id: "R1", action: "update", intro: "用户补充" });
+  check(
+    "已开工的需求被改正文：仍是草稿，提示要确认时可调用 confirm",
+    updated.includes("要确认时可调用 tree_task_requirement action=confirm id=R1。") && !updated.includes("下一步："),
+    updated,
+  );
+  const reconfirmed = await call(h, "s5", "tree_task_requirement", { id: "R1", action: "confirm" });
+  check(
+    "已开工的需求重新确认：按新版本继续推进，不再提示 start",
+    reconfirmed.includes("修改后的版本已生效，可按新版本继续推进；每完成一个步骤、任务或需求调用一次 tree_task_done。") &&
+      !reconfirmed.includes("tree_task_start") &&
+      !reconfirmed.includes("下一步："),
+    reconfirmed,
+  );
+
+  updateByUser(h.plans.get("s5"), "R1", { intro: "用户自己改的", change: "改一下" });
+  const questioned = await call(h, "s5", "tree_task_requirement", { id: "R1", action: "question", question: "指什么？" });
+  check(
+    "question：可询问用户，回复调整后再 confirmChange 确认",
+    questioned.includes("可询问用户；等用户回复并调整后，再用 tree_task_requirement action=confirmChange 确认。") &&
+      !questioned.includes("下一步："),
+    questioned,
+  );
+  const changed = await call(h, "s5", "tree_task_requirement", { id: "R1", action: "confirmChange" });
+  check(
+    "已开工的需求确认变更：按新版本继续推进",
+    changed.includes("修改后的版本已生效，可按新版本继续推进；每完成一个步骤、任务或需求调用一次 tree_task_done。") &&
+      !changed.includes("下一步："),
+    changed,
+  );
+
+  const noop = await call(h, "s5", "tree_task_requirement", { id: "R1", action: "update", change: "只登记说明" });
+  check("只登记说明的 update 不改变状态，也不提示 confirm", noop.includes("没有变化") && !noop.includes("action=confirm"), noop);
+
+  await call(h, "s6", "tree_task_create", { detail: "只有详情" });
+  const missing = await call(h, "s6", "tree_task_requirement", { id: "R1", action: "confirm" });
+  check(
+    "confirm 缺标题被拒时说明怎么补",
+    missing.includes("标题") && missing.includes("可在 confirm 时传入 title（不超过 50 字）。"),
+    missing,
+  );
+}
 
 console.log("\n场景 7 · 完成任务与需求时的提示");
 {
@@ -545,8 +700,10 @@ console.log("\n场景 8 · 放弃与删除");
   await call(h, "s1", "tree_task_create", { detail: "x" });
   const confirmed = await call(h, "s1", "tree_task_requirement", { id: "R1", action: "confirm", title: "甲" });
   check(
-    "confirm 的返回只报版本，不拼需求详情",
-    confirmed.includes("已确认 R1 为正式需求（v1）") && !confirmed.includes("requirement:"),
+    "confirm 的返回报版本与提示，不拼需求详情",
+    confirmed.includes("已确认 R1 为正式需求（v1）") &&
+      confirmed.includes("开始前需要查阅需求相关文件、文档等必要信息后，再调用 tree_task_start id=R1 开始工作") &&
+      !confirmed.includes("requirement:"),
     confirmed,
   );
   await call(h, "s1", "tree_task_plan", { parentId: "R1", children: [{ title: "任务一" }] });
