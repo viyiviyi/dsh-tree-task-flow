@@ -23,7 +23,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerAutoContinue } from "./lib/auto-continue.js";
-import { addChildren, createPlan } from "./lib/plan.js";
+import { createPlan } from "./lib/plan.js";
 import { createStore } from "./lib/store.js";
 
 let pass = 0;
@@ -43,23 +43,17 @@ function makeRoot() {
   return mkdtempSync(join(tmpdir(), "tt-verify-auto-"));
 }
 
-/** 一份"还有进行中的步骤"的计划：activePath().step 非空才值得续行。 */
-function planWithOpenStep() {
+/** 一份"还有进行中的任务"的计划：activePath().task 非空才值得续行。 */
+function planWithOpenTask() {
   const plan = createPlan({ title: "需求", tasks: [{ title: "任务" }] }, 1000);
-  const [task] = plan.goals[0].tasks;
-  addChildren(plan, task.id, [{ title: "步骤一" }, { title: "步骤二" }], 1000);
   return plan;
 }
 
 /** 一棵已经全部结束的计划：没什么可接着跑的。 */
 function finishedPlan() {
-  const plan = planWithOpenStep();
+  const plan = planWithOpenTask();
   const goal = plan.goals[0];
   const [task] = goal.tasks;
-  for (const step of task.steps) {
-    step.status = "done";
-    step.result = { text: "做完了", at: 1000 };
-  }
   task.status = "done";
   task.result = { text: "做完了", at: 1000 };
   goal.status = "done";
@@ -74,7 +68,7 @@ function finishedPlan() {
  */
 function makeHarness({
   cfg = { autoContinue: true, maxAutoRounds: 5 },
-  plan = planWithOpenStep(),
+  plan = planWithOpenTask(),
   sessionId = "s-1",
 } = {}) {
   const root = makeRoot();
@@ -284,6 +278,13 @@ console.log("\n场景 8 · 不该续的情形");
   finished.status("idle");
   check("整棵树都结束了不推", finished.followed.length === 0, String(finished.followed.length));
   finished.cleanup();
+
+  const draftPlan = createPlan({ title: "需求", tasks: [{ title: "任务" }] }, 1000);
+  draftPlan.goals[0].tasks = [];
+  const noTasks = makeHarness({ plan: draftPlan });
+  noTasks.status("idle");
+  check("需求下还没有任务时不推", noTasks.followed.length === 0, String(noTasks.followed.length));
+  noTasks.cleanup();
 
   const noPlan = makeHarness({ plan: null });
   noPlan.status("idle");

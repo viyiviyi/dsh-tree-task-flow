@@ -85,7 +85,7 @@ function emptyPlan() {
 }
 
 /**
- * 一条确认过的需求 + 两个任务，任务 A 下两个步骤。
+ * 一条确认过的需求 + 两个任务。
  * 编号 R1；回调里可以继续加工。
  */
 function fixture(now = T0) {
@@ -95,7 +95,6 @@ function fixture(now = T0) {
   const requirement = requirementOf(plan, draft.id);
   addChildren(plan, requirement.id, [{ title: "任务A" }, { title: "任务B" }], now);
   const [taskA, taskB] = requirement.tasks;
-  addChildren(plan, taskA.id, [{ title: "A1" }, { title: "A2" }], now);
   return { plan, requirement, taskA, taskB, now };
 }
 
@@ -350,7 +349,7 @@ check("完成过的需求不能再改、不能再放弃、不能再次完成", (
 
 console.log("场景 6 · 放弃与删除");
 
-check("放弃需求：级联放弃未结束的任务与步骤，留下记录", () => {
+check("放弃需求：级联放弃未结束的任务，留下记录", () => {
   const { plan, requirement, taskA, taskB } = fixture();
   const result = dropRequirement(plan, requirement.id, T0 + 3);
   const dropped = result.dropped ?? [];
@@ -359,7 +358,6 @@ check("放弃需求：级联放弃未结束的任务与步骤，留下记录", (
     requirement.status === "dropped" &&
     taskA.status === "dropped" &&
     taskB.status === "dropped" &&
-    taskA.steps.every((step) => step.status === "dropped") &&
     dropped.some((line) => line.includes("任务A"))
   );
 });
@@ -579,22 +577,17 @@ check("归档的需求不会成为「当前进行中」（否则列表上一个�
   return archived.ok === true && activeRequirement(plan)?.id === a.id;
 });
 
-check("activityAt 认得任务与步骤的时间", () => {
+check("activityAt 认得任务的完成时间", () => {
   const { plan, requirement, taskA } = fixture();
   const before = activityAt(requirement);
-  complete(plan, taskA.steps[0].id, "A1 好了", T0 + 500);
+  complete(plan, taskA.id, "任务A 好了", T0 + 500);
   return before === T0 && activityAt(requirement) === T0 + 500;
 });
 
-check("展开进行中的需求：一级任务、二级步骤", () => {
+check("展开进行中的需求：只列任务", () => {
   const { requirement, taskA } = fixture();
   const rows = progressOf(requirement);
-  return (
-    rows.length === 2 &&
-    rows[0].task.id === taskA.id &&
-    rows[0].steps.length === 2 &&
-    rows[1].steps.length === 0
-  );
+  return rows.length === 2 && rows[0].id === taskA.id && rows.every((task) => task.steps === undefined);
 });
 
 check("列表行带缺哪个前置、下一个任务、待确认改动", () => {
@@ -612,7 +605,7 @@ check("列表行带缺哪个前置、下一个任务、待确认改动", () => {
 
 check("需求里能由一个任务反查到它所属的需求", () => {
   const { plan, requirement, taskA } = fixture();
-  return requirementOfTask(plan, taskA.steps[0].id)?.id === requirement.id;
+  return requirementOfTask(plan, taskA.id)?.id === requirement.id;
 });
 
 console.log("场景 11 · 旧数据补齐");

@@ -1,24 +1,17 @@
 /**
  * region.js 的折叠行为自测。
  *
- * 钉住的规则（纯表层、与计划树无关）：
+ * 钉住的规则：
  *
- *   终点 = 本次 `tree_task_done` 的调用之前；`tree_task_start` 只记位置，不触发折叠。
- *   起点（任务级）= 这次 done 之前的上一个边界调用（`done` / `start`），且不跨进别的
- *   需求的 `create`；区间有效内容少于 `MIN_FOLD_NODES` 条不折。
- *   起点（需求级）= 这条需求**自己的**那次 `create`（按 create 返回里写的需求编号认），
- *   收成一条通告；自己的 create 不在表层就不折。
- *   中间的 create / plan **不是切点**——它们连同过程一起收走。
- *   判定表见 `docs/06-折叠范围规则.md`。
- *
- * 由此推出必须成立的事：
- *
- *   1. 起点那次调用、以及本次 done 的调用与返回都留在表层上；
- *   2. 被跨过的 create / plan 的调用与返回随过程一起收走；
- *   3. 中间夹着真人消息就**整段不折**——往前折丢需求，往后折丢回应；
- *   4. 区间为空（create 与 done 紧邻、两次 done 紧邻）就**什么都不注入**；
- *   4b. 任务级区间有效内容少于 8 条就不折（通告体积不值）；
- *   5. 末尾最近的那次边界调用不是 done（比如刚调完 plan 或 start）就不折。
+ *   - 完成任务，或者只调用 `create` / `start` / `plan`：一律不折叠，表层一个节点都不动；
+ *   - 完成需求：先找到这条需求自己的 `create` 确定「开始记录」的位置，再找它之前最近的一张
+ *     折叠通告；新折叠从那张通告之后开始，到这次 `done` 的调用之前为止；此前没折叠过就
+ *     从最前面（系统提示词之后）开始收起；
+ *   - 上一张折叠通告留在原位、不并入新通告；区间内夹着的真实折叠通告（旧版任务级留下的）
+ *     随区间一起收走，其中的笔记捡回来；
+ *   - 只有真正的折叠计数通告才是锚点，恢复续行、中断拉起、压缩提醒等插件通知不算；
+ *   - 中间夹着真人消息且其后没有写进需求：整段不折；
+ *   - 区间为空或只剩插件通知：什么都不注入。
  *
  * 假 session 忠实复刻 DSH 的三条硬规则，否则测出来的东西不算数：
  *
@@ -30,7 +23,7 @@
  * 跑：node verify-region.mjs
  */
 
-import { foldOnce, foldRange, previewFold, touchedFiles } from "./lib/region.js";
+import { foldOnce, foldRange, previewFold, registerRegion, touchedFiles } from "./lib/region.js";
 
 let pass = 0;
 const failures = [];
@@ -108,15 +101,6 @@ function textOf(event) {
   return (message.content ?? []).map((block) => block.text ?? "").join("");
 }
 
-/** 落到 surface 上的摘要行，用来人工核对。 */
-function surfaceLines(session) {
-  return session.live().map((seq) => {
-    const event = session.eventAt(seq);
-    const text = textOf(event);
-    return `#${seq} ${event?.type} ${text.slice(0, 64).replace(/\n/gu, " ⏎ ")}`;
-  });
-}
-
 /** 模拟一段执行过程：assistant 消息 + 工具结果。 */
 function work(session, rounds) {
   for (let index = 0; index < rounds; index += 1) {
@@ -141,19 +125,21 @@ function toolCall(session, name, args, id, resultText) {
   return { call, result };
 }
 
-/** 四个边界调用。 */
+/** 常用调用。 */
 const create = (session, id, requirement = "R1") =>
   toolCall(session, "tree_task_create", { title: "需求" }, id, `已记下需求草稿 ${requirement}。`);
-const start = (session, id) => toolCall(session, "tree_task_start", { id: "R1" }, id);
-const plan = (session, id) => toolCall(session, "tree_task_plan", { parentId: "g-1" }, id);
-const done = (session, id) => toolCall(session, "tree_task_done", { id: "s-1", result: "结果" }, id);
+const start = (session, id, requirement = "R1") => toolCall(session, "tree_task_start", { id: requirement }, id);
+const plan = (session, id, parentId = "R1") => toolCall(session, "tree_task_plan", { parentId }, id);
+const doneFor = (session, nodeId, id) => toolCall(session, "tree_task_done", { id: nodeId, result: "结果" }, id);
+const writeRequirement = (session, action, id, requirement = "R1") =>
+  toolCall(session, "tree_task_requirement", { id: requirement, action }, id);
 
 /** 模拟一次文件类工具调用。 */
 function fileCall(session, tool, path, id) {
-  toolCall(session, tool, { file_path: path }, id);
+  return toolCall(session, tool, { file_path: path }, id);
 }
 
-/** 真人发言（带 source；插件注入的消息 source 是 plugin）。 */
+/** 真人发言。 */
 function humanSay(session, text) {
   return session.append(
     "user/message",
@@ -162,889 +148,689 @@ function humanSay(session, text) {
   ).seq;
 }
 
-/** 系统提示词 + 一条真人消息：真实会话的开头。 */
+/** 系统提示词 + 一条真人消息：真实会话的开头。返回那条真人消息的 seq。 */
 function boot(session) {
   session.append("system/message", { message: { content: [{ type: "text", text: "系统提示词" }] } }, { surfaceOp: "append" });
-  humanSay(session, "帮我做件事");
+  return humanSay(session, "帮我做件事");
 }
 
-/** surface 上最后一条折叠通告。 */
-function lastNotice(session) {
-  const live = session.live();
-  for (let index = live.length - 1; index >= 0; index -= 1) {
-    const text = textOf(session.eventAt(live[index]));
-    if (text.startsWith("tree_task消息：此处隐藏了")) return { seq: live[index], text };
-  }
-  return null;
+/** 系统提示词（不带真人消息）。 */
+function systemOnly(session) {
+  session.append("system/message", { message: { content: [{ type: "text", text: "系统提示词" }] } }, { surfaceOp: "append" });
 }
 
+/** 模拟其他插件通知（不是折叠计数通告）。 */
+function otherNotice(session, label, text, id) {
+  return session.append(
+    "user/message",
+    {
+      id: id ?? `tt-other-${label}`,
+      role: "user",
+      content: [{ type: "text", text }],
+      source: { kind: "plugin:dsh-tree-task-flow", form: "notice", summary: `树形任务流 · ${label}` },
+    },
+    { surfaceOp: "append" },
+  ).seq;
+}
+
+/** surface 上的折叠通告。 */
 function countNotices(session) {
   return session.live().filter((seq) => textOf(session.eventAt(seq)).startsWith("tree_task消息：此处隐藏了")).length;
 }
 
-// ---------------------------------------------------------------- 场景 1
-
-console.log("\\n场景 1 · 上一次 start / done 之前还夹着 create：这一轮不折");
-{
-  const session = makeSession();
-  boot(session);
-  humanSay(session, "开始吧");
-  const c = create(session, "c1");
-  work(session, 2);
-  // 用户那句已经写进需求，所以挡折叠的原因只剩「区间里还夹着 create」。
-  writeRequirement(session, "update", "w1");
-  work(session, 6);
-  const p = plan(session, "p1");
-  work(session, 8);
-  done(session, "d1");
-
-  check("表层上还没有 start / done 可依：这个 done 不折",
-    foldRange(session) === null, `range=${JSON.stringify(foldRange(session))}`);
-
-  const before = JSON.stringify(session.live());
-  check("整段不折：表层一个节点都没变",
-    foldOnce(ctx, session) === false && JSON.stringify(session.live()) === before && countNotices(session) === 0,
-    `surface = ${JSON.stringify(session.live())}`);
-  check("create、plan、done 全都还在表层",
-    [c, p].every((each) => session.live().includes(each.call) && session.live().includes(each.result)),
-    `surface = ${JSON.stringify(session.live())}`);
-
-  // 补一次 start 再完成：这一轮从 start 收起，create 与 done 都在区间外。
-  const s1 = start(session, "s1");
-  work(session, 8);
-  const d2 = done(session, "d2");
-  const folded = foldOnce(ctx, session);
-  const after = session.live();
-  check("start 之后再 done：照折",
-    folded === true && lastNotice(session) !== null, JSON.stringify(after));
-  check("create 与 start、done 的调用返回都还在",
-    [c, s1, d2].every((each) => after.includes(each.call) && after.includes(each.result)),
-    `surface = ${JSON.stringify(after)}`);
+function noticesOf(session) {
+  return session.live()
+    .map((seq) => ({ seq, text: textOf(session.eventAt(seq)) }))
+    .filter((item) => item.text.startsWith("tree_task消息：此处隐藏了"));
 }
 
-// ---------------------------------------------------------------- 场景 2
-
-console.log("\n场景 2 · 末尾最近的那次边界调用不是 done 就不折");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  work(session, 2);
-  plan(session, "p1");
-  work(session, 1);
-
-  check("刚调完 plan，还没完成任何节点：这一轮不折",
-    foldRange(session) === null && foldOnce(ctx, session) === false,
-    `surface = ${JSON.stringify(session.live())}`);
-  check("什么都没注入", countNotices(session) === 0);
-  check("没有抛异常、没有 warn", warnings.length === 0, JSON.stringify(warnings));
+function lastNotice(session) {
+  const items = noticesOf(session);
+  return items.length === 0 ? null : items[items.length - 1];
 }
 
-// ---------------------------------------------------------------- 场景 3
-
-console.log("\n场景 3 · start 之后的第一次 done：从 start 的返回之后收到 done 之前");
-{
-  const session = makeSession();
-  boot(session);
-  const c = create(session, "c1");
-  work(session, 2);
-  const s1 = start(session, "s1");
-  work(session, 8);
-  const p = plan(session, "p1");
-  work(session, 8);
-  const d = done(session, "d1");
-
-  const live = session.live();
-  const range = foldRange(session);
-  check("起点在 start 的返回之后，不是中间的 plan",
-    range !== null && range.from === live.indexOf(s1.result) + 1, `range=${JSON.stringify(range)}`);
-  check("终点在 done 调用之前",
-    range !== null && range.to === live.indexOf(d.call) - 1, `range=${JSON.stringify(range)}`);
-
-  const folded = foldOnce(ctx, session);
-  const after = session.live();
-  const notice = lastNotice(session);
-  check("折了区间里的 34 个节点（20 条正文 + tool/result）",
-    folded === true && notice?.text === "tree_task消息：此处隐藏了34条过程上下文。", JSON.stringify(notice?.text));
-  check("start 与 done 的调用返回还在，plan 的不在了，create 的也在",
-    after.includes(c.call) && after.includes(c.result) &&
-      after.includes(s1.call) && after.includes(s1.result) &&
-      after.includes(d.call) && after.includes(d.result) &&
-      !after.includes(p.call) && !after.includes(p.result),
-    `surface = ${JSON.stringify(after)}`);
-}
-
-console.log("\n场景 3b · create 与 done 紧邻：区间为空，什么都不注入");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  done(session, "d1");
-
-  const before = session.live();
-  check("中间没有过程，区间为空", foldRange(session) === null, `surface = ${JSON.stringify(before)}`);
-  check("不折也不注入", foldOnce(ctx, session) === false && countNotices(session) === 0);
-  check("表层一个节点都没变",
-    JSON.stringify(session.live()) === JSON.stringify(before), JSON.stringify(session.live()));
-}
-
-// ---------------------------------------------------------------- 场景 3c
-
-console.log("\n场景 3c · start 到 done 之间不足 8 条：不折，一条通告都不插");
-{
-  const session = makeSession();
-  boot(session);
-  const c = create(session, "c1");
-  work(session, 2);
-  const s1 = start(session, "s1");
-  work(session, 4);
-  done(session, "d1");
-
-  const before = session.live();
-  check("有效内容只有 4 条，不到阈值", foldRange(session) === null, `surface = ${JSON.stringify(before)}`);
-  check("不折也不注入", foldOnce(ctx, session) === false && countNotices(session) === 0);
-  check("表层一个节点都没变",
-    JSON.stringify(session.live()) === JSON.stringify(before), JSON.stringify(session.live()));
-  check("start 与 create 都还在",
-    session.live().includes(s1.call) && session.live().includes(c.call));
-}
-
-// ---------------------------------------------------------------- 场景 4
-
-console.log("\n场景 4 · 中间夹着真人消息：整段不折");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  start(session, "s1");
-  work(session, 4);
-  const ask = humanSay(session, "等等，先别写文件");
-  work(session, 4);
-  done(session, "d1");
-
-  const before = session.live();
-  const range = foldRange(session);
-  check("区间确实横跨了那条真人消息",
-    range !== null && range.shadowed.includes(ask), JSON.stringify(range));
-  check("整段不折", foldOnce(ctx, session) === false, `surface = ${JSON.stringify(before)}`);
-  check("一个节点都没动、也没注入",
-    JSON.stringify(session.live()) === JSON.stringify(before) && countNotices(session) === 0);
-}
-
-// ---------------------------------------------------------------- 场景 5
-
-console.log("\n场景 5 · 真人消息在区间之外不影响折叠");
-{
-  const session = makeSession();
-  boot(session);
-  humanSay(session, "换个说法");
-  const c = create(session, "c1");
-  start(session, "s1");
-  work(session, 8);
-  done(session, "d1");
-
-  const folded = foldOnce(ctx, session);
-  const after = session.live();
-  const notice = lastNotice(session);
-  check("照折", folded === true && notice !== null, JSON.stringify(after));
-  check("那条真人消息不在区间里、也还在表层上",
-    after.includes(session.live()[1]), `surface = ${JSON.stringify(after)}`);
-  check("create 的调用与返回也还在",
-    after.includes(c.call) && after.includes(c.result), `surface = ${JSON.stringify(after)}`);
-}
-
-// ---------------------------------------------------------------- 场景 6
-
-console.log("\n场景 6 · 正文附上修改或生成了哪些文件");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  start(session, "s1");
-  work(session, 4);
-  fileCall(session, "read", "C:/w/a.js", "r1");
-  fileCall(session, "read", "C:/w/b.js", "r2");
-  fileCall(session, "read", "C:/w/a.js", "r3");
-  fileCall(session, "write", "C:/w/c.js", "w1");
-  fileCall(session, "edit", "C:/w/c.js", "e1");
-  toolCall(session, "pwsh", { command: "node x.js" }, "p1");
-  work(session, 4);
-  done(session, "d1");
-
-  foldOnce(ctx, session);
-  const notice = lastNotice(session);
-  check("文件列表只列写入的文件，读完不算",
-    notice.text.includes("其中修改或生成了文件：") &&
-      notice.text.includes("C:/w/c.js") &&
-      !notice.text.includes("C:/w/a.js"),
-    JSON.stringify(notice.text));
-  check("同一文件写了两次也只列一次",
-    notice.text.split("C:/w/c.js").length - 1 === 1, JSON.stringify(notice.text));
-  check("命令类调用不产生文件条目", !notice.text.includes("d.js"), JSON.stringify(notice.text));
-  check("多行：条数一行、文件标题一行、文件一行", notice.text.split("\n").length === 3, JSON.stringify(notice.text));
-}
-
-// ---------------------------------------------------------------- 场景 7
-
-console.log("\n场景 7 · done 之后又干活，区间仍止于新的那次 done 之前");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  work(session, 2);
-  const d1 = done(session, "d1");
-  work(session, 8);
-  const d2 = done(session, "d2");
-
-  foldOnce(ctx, session);
-  const after = session.live();
-  const notice = lastNotice(session);
-  check("区间从 d1 调用之后收到 d2 调用之前（那 16 条）",
-    notice !== null && notice.text === "tree_task消息：此处隐藏了16条过程上下文。", JSON.stringify(notice?.text));
-  check("d1 与 d2 的调用和返回都还在",
-    [d1, d2].every((each) => after.includes(each.call) && after.includes(each.result)),
-    `surface = ${JSON.stringify(after)}`);
-}
-
-// ---------------------------------------------------------------- 场景 8
-
-console.log("\n场景 8 · 没有 start / done 可依：不折，也不碰前面那段");
-{
-  const session = makeSession();
-  boot(session);
-  work(session, 5);
-  done(session, "d1");
-
-  check("没有 start / done 可依：这一轮不折",
-    foldRange(session) === null, JSON.stringify(foldRange(session)));
-  check("折一次也不插通告",
-    foldOnce(ctx, session) === false && countNotices(session) === 0);
-  check("真人消息与系统提示词完好",
-    textOf(session.eventAt(session.live()[1])) === "帮我做件事" &&
-      textOf(session.eventAt(session.live()[0])) === "系统提示词");
-}
-
-// ---------------------------------------------------------------- 场景 9
-
-console.log("\n场景 9 · 一轮只折一次，折完这一段就没了");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  start(session, "s1");
-  work(session, 8);
-  done(session, "d1");
-
-  check("第一次折成功", foldOnce(ctx, session) === true);
-  check("紧接着再折一次：区间已经没了，什么都不做",
-    foldOnce(ctx, session) === false && countNotices(session) === 1,
-    `surface = ${JSON.stringify(session.live())}`);
-}
-
-// ---------------------------------------------------------------- 场景 10
-
-console.log("\n场景 10 · 工具函数：foldRange 与 touchedFiles");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  start(session, "s1");
-  work(session, 4);
-  fileCall(session, "read", "C:/w/a.js", "r1");
-  fileCall(session, "write", "C:/w/b.js", "w1");
-  work(session, 4);
-  done(session, "d1");
-
-  const range = foldRange(session);
-  const files = touchedFiles(session, range.shadowed);
-  check("touchedFiles 如实报出读与写",
-    files.read.length === 1 && files.read[0] === "C:/w/a.js" &&
-      files.write.length === 1 && files.write[0] === "C:/w/b.js",
-    JSON.stringify(files));
-
-  check("折一次", foldOnce(ctx, session) === true);
-  check("折完之后，同一次调用之间再无可收的内容",
-    foldOnce(ctx, session) === false && countNotices(session) === 1,
-    `surface = ${JSON.stringify(session.live())}`);
-  check("落下的那条通告没有被后来这一次折掉",
-    lastNotice(session) !== null, `surface = ${JSON.stringify(session.live())}`);
-
-  const empty = makeSession();
-  empty.append("system/message", { message: { content: [{ type: "text", text: "系统提示词" }] } }, { surfaceOp: "append" });
-  check("表层只有系统提示词时返回 null", foldRange(empty) === null);
-}
-
-// ---------------------------------------------------------------- 场景 11
-
-console.log("\n场景 11 · 分阶段推进：plan 不是边界，上次 done 之后的整段一起收");
-{
-  const session = makeSession();
-  boot(session);
-  const c = create(session, "c1");
-  start(session, "s1");
-  work(session, 8);
-  const d1 = done(session, "d1");
-
-  check("阶段 A：折掉 start 之后那 16 条",
-    foldOnce(ctx, session) === true && lastNotice(session)?.text === "tree_task消息：此处隐藏了16条过程上下文。",
-    JSON.stringify(lastNotice(session)?.text));
-
-  work(session, 4);
-  const gap = session.live().slice(-8);
-  const p = plan(session, "p1");
-  work(session, 8);
-  const d2 = done(session, "d2");
-
-  const range = foldRange(session);
-  check("阶段 B：起点回退到上次 done 的返回之后（区间里没有 create）",
-    range !== null && range.from === session.live().indexOf(d1.result) + 1,
-    `range=${JSON.stringify(range)}`);
-  check("阶段 B：区间覆盖 plan 的调用与返回",
-    range !== null && range.shadowed.includes(p.call) && range.shadowed.includes(p.result),
-    `range=${JSON.stringify(range)}`);
-  check("阶段 B：起点不是那次**追加子节点**的 plan（否则它前面那几条永远收不走）",
-    range !== null && range.from !== session.live().indexOf(p.result) + 1,
-    `from=${range?.from} plan结果=${session.live().indexOf(p.result)}`);
-  const folded = foldOnce(ctx, session);
-  const after = session.live();
-  check("阶段 B：收走 26 个节点（过程 24 + plan 的调用与返回 2）",
-    folded === true && lastNotice(session)?.text === "tree_task消息：此处隐藏了26条过程上下文。",
-    JSON.stringify(lastNotice(session)?.text));
-  check("上次 done 与这次 plan 之间的 8 条也一起收走了",
-    gap.every((seq) => !after.includes(seq)), `gap=${JSON.stringify(gap)} surface=${JSON.stringify(after)}`);
-  check("create 与两次 done 的调用与返回都还在，plan 的不在了",
-    [c, d1, d2].every((each) => after.includes(each.call) && after.includes(each.result)) &&
-      !after.includes(p.call) && !after.includes(p.result),
-    `surface = ${JSON.stringify(after)}`);
-}
-
-// ---------------------------------------------------------------- 场景 13
-
-console.log("\n场景 13 · done → 过程 → plan → 过程 → done：plan 随过程一起收走");
-{
-  const session = makeSession();
-  boot(session);
-  const d1 = done(session, "d1");
-  work(session, 4);
-  const p = plan(session, "p1");
-  work(session, 4);
-  const d2 = done(session, "d2");
-
-  const range = foldRange(session);
-  check("区间从上次 done 的返回之后开始",
-    range !== null && range.from === session.live().indexOf(d1.result) + 1,
-    `range=${JSON.stringify(range)}`);
-  check("区间把 plan 的调用与返回都罩住了（假 session 的 replace 校验要求 sourceEventSeqs 全覆盖）",
-    range !== null && range.shadowed.includes(p.call) && range.shadowed.includes(p.result),
-    `range=${JSON.stringify(range)}`);
-
-  const folded = foldOnce(ctx, session);
-  const after = session.live();
-  check("收走 18 条：过程 8 + plan 的调用与返回 2 + 过程 8",
-    folded === true && lastNotice(session)?.text === "tree_task消息：此处隐藏了18条过程上下文。",
-    JSON.stringify(lastNotice(session)?.text));
-  check("plan 的调用与返回不在表层了",
-    !after.includes(p.call) && !after.includes(p.result), `surface = ${JSON.stringify(after)}`);
-  check("两次 done 的调用与返回都还在",
-    [d1, d2].every((each) => after.includes(each.call) && after.includes(each.result)),
-    `surface = ${JSON.stringify(after)}`);
-}
-
-// ---------------------------------------------------------------- 场景 12
-
-console.log("\n场景 12 · 两次 done 紧邻：区间为空，什么都不注入");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  start(session, "s1");
-  work(session, 8);
-  done(session, "d1");
-
-  check("先折掉 start 之后那 16 条", foldOnce(ctx, session) === true && countNotices(session) === 1);
-
-  const d2 = done(session, "d2");
-  check("两次 done 之间没有过程：区间为空",
-    foldRange(session) === null, `surface = ${JSON.stringify(session.live())}`);
-  check("不折，也不再注入第二条通告",
-    foldOnce(ctx, session) === false && countNotices(session) === 1,
-    `surface = ${JSON.stringify(session.live())}`);
-  check("第二次 done 的调用与返回都还在",
-    session.live().includes(d2.call) && session.live().includes(d2.result),
-    `surface = ${JSON.stringify(session.live())}`);
-}
-
-// ---------------------------------------------------------------- 场景 14
-
-console.log("\n场景 14 · 追加子节点的 plan 永远成不了起点");
-{
-  const session = makeSession();
-  boot(session);
-  const c = create(session, "c1");
-  work(session, 1);
-  const d1 = done(session, "d1");
-  foldOnce(ctx, session);
-
-  // 下一次 done 之前，先来一次"给任务补步骤"的 plan，再来一次。
-  const p1 = plan(session, "p1");
-  work(session, 2);
-  const p2 = plan(session, "p2");
-  work(session, 8);
-  const d2 = done(session, "d2");
-
-  const range = foldRange(session);
-  check("起点回退到上次 done 的返回之后，而不是任何一次 plan",
-    range !== null && range.from === session.live().indexOf(d1.result) + 1,
-    `range=${JSON.stringify(range)} plan结果=${session.live().indexOf(p1.result)}`);
-  check("两次补步骤的 plan 都在区间里",
-    range !== null && range.shadowed.includes(p1.call) && range.shadowed.includes(p2.result),
-    `range=${JSON.stringify(range)}`);
-
-  const folded = foldOnce(ctx, session);
-  const after = session.live();
-  check("照折，plan 的调用与返回一起收走",
-    folded === true && lastNotice(session)?.text === "tree_task消息：此处隐藏了24条过程上下文。",
-    JSON.stringify(lastNotice(session)?.text));
-  check("起点那次 create 与两次 done 的调用返回都还在",
-    [c, d1, d2].every((each) => after.includes(each.call) && after.includes(each.result)),
-    `surface = ${JSON.stringify(after)}`);
-}
-
-// ---------------------------------------------------------------- 场景 15
-//
-// 这一组是「需求模型」那一轮的新口径（`docs/09` §7）：用户输入可以收了，
-// 但前提是它已经写进需求；需求完成时整条收成一条。
-
-/** 一次 `tree_task_done`，指向指定的节点 id。 */
-function doneFor(session, nodeId, callId) {
-  const call = session.append(
-    "assistant/message",
-    { message: { content: [{ type: "tool-call", id: callId, name: "tree_task_done", arguments: JSON.stringify({ id: nodeId, result: "结果" }) }] } },
-    { surfaceOp: "append" },
-  ).seq;
-  const result = session.append(
-    "tool/result",
-    { message: { role: "tool", toolCallId: callId, content: [{ type: "text", text: `tree_task_done 的返回` }] } },
-    { surfaceOp: "append" },
-  ).seq;
-  return { call, result };
-}
-
-/** 写需求：`tree_task_requirement`。action 决定算不算「把用户的话写进需求」。 */
-function writeRequirement(session, action, callId) {
-  return toolCall(session, "tree_task_requirement", { id: "R1", action }, callId);
-}
-
-/** 一条需求的最小形状（渲染指针与「当前」时要用到）。 */
+/** 一条需求的最小形状。 */
 function planWith(id = "R1", status = "pending") {
   return { version: 3, goals: [{ id, title: "甲", status, archived: false, prerequisites: [], versions: [], tasks: [] }] };
 }
 
-/** 假 store：笔记表是给定的。 */
+/** 假 store：只提供笔记表。 */
 function storeWithNotes(items = []) {
   return { readNotes: () => ({ version: 1, items, updatedAt: null }) };
 }
 
-console.log("\n场景 15 · 用户的话写进需求之后，那一段才可以收");
+const before = (session) => JSON.stringify(session.live());
+
+// ---------------------------------------------------------------- 场景 1
+
+console.log("\n场景 1 · 完成任务：过程再长也不折叠");
+{
+  const session = makeSession();
+  boot(session);
+  const c = create(session, "c1");
+  const s = start(session, "s1");
+  work(session, 5);
+  const p = plan(session, "p1");
+  work(session, 20);
+  work(session, 20);
+  const task = doneFor(session, "t-1", "d-task");
+  const snap = before(session);
+
+  check("完成任务后：foldRange 返回 null", foldRange(session, planWith()) === null, JSON.stringify(foldRange(session, planWith())));
+  check("完成任务后：previewFold 报不折叠", previewFold(session, planWith()).folds === false);
+  check("foldOnce 不折、表层一个节点都不动",
+    foldOnce(ctx, session, planWith(), storeWithNotes()) === false && before(session) === snap,
+    `surface = ${before(session)}`);
+  check("create / start / plan / 任务 done 的调用与返回全都还在",
+    [c, s, p, task].every((each) => session.live().includes(each.call) && session.live().includes(each.result)),
+    `surface = ${before(session)}`);
+  check("没有抛异常、没有 warn", warnings.length === 0, JSON.stringify(warnings));
+}
+
+// ---------------------------------------------------------------- 场景 2
+
+console.log("\n场景 2 · 还没完成需求：create / start / plan 都不触发折叠");
+{
+  const session = makeSession();
+  boot(session);
+  const c = create(session, "c1");
+  work(session, 4);
+  check("create 之后：不折", foldRange(session, planWith()) === null && foldOnce(ctx, session, planWith()) === false);
+  const s = start(session, "s1");
+  work(session, 10);
+  check("start 之后：不折", foldRange(session, planWith()) === null && foldOnce(ctx, session, planWith()) === false);
+  const p = plan(session, "p1");
+  work(session, 10);
+  check("plan 之后：不折", foldRange(session, planWith()) === null && foldOnce(ctx, session, planWith()) === false);
+  check("create / start / plan 的调用与返回都在，一条通告都没有",
+    [c, s, p].every((each) => session.live().includes(each.call) && session.live().includes(each.result)) && countNotices(session) === 0);
+}
+
+// ---------------------------------------------------------------- 场景 3
+
+console.log("\n场景 3 · 首次完成需求：没有折叠通告，从最前面（系统提示词之后）收到这次 done 之前");
+{
+  const session = makeSession();
+  const u1 = boot(session);
+  const c = create(session, "c1");
+  work(session, 2);
+  const s = start(session, "s1");
+  work(session, 4);
+  const p = plan(session, "p1");
+  work(session, 4);
+  const task = doneFor(session, "t-1", "d-task");
+  work(session, 2);
+  const d = doneFor(session, "R1", "d-req");
+  const live = session.live();
+
+  const range = foldRange(session, planWith());
+  check("区间从最前面开始：系统提示词之后的下标 1",
+    range !== null && range.from === 1, `range=${JSON.stringify(range)}`);
+  check("区间到需求 done 的调用之前结束",
+    range !== null && range.to === live.indexOf(d.call) - 1, `range=${JSON.stringify(range)}`);
+  check("区间里包含真人消息、create、start、plan、任务 done 的调用与返回",
+    range !== null &&
+      [u1, c.call, c.result, s.call, s.result, p.call, p.result, task.call, task.result]
+        .every((seq) => range.shadowed.includes(seq)),
+    `shadowed=${JSON.stringify(range?.shadowed)}`);
+  check("区间不含系统提示词，也不含需求 done 的调用与返回",
+    range !== null && ![0, d.call, d.result].some((seq) => range.shadowed.includes(seq)),
+    `shadowed=${JSON.stringify(range?.shadowed)}`);
+  check("预览认出这是一次需求完成折叠",
+    previewFold(session, planWith()).folds === true &&
+      previewFold(session, planWith()).requirementId === "R1" &&
+      previewFold(session, planWith()).trigger === "done");
+
+  const expectedHidden = range.shadowed.length;
+  const cursors = {};
+  check("foldOnce 折成功", foldOnce(ctx, session, planWith(), storeWithNotes(), cursors) === true);
+  const notice = lastNotice(session);
+  check(`从最前面的整段 ${expectedHidden} 条收成一条通告`,
+    notice !== null && notice.text === `tree_task消息：此处隐藏了${expectedHidden}条过程上下文。`,
+    JSON.stringify(notice?.text));
+  check("上下文只剩系统提示词、通告、需求 done 的调用与返回",
+    before(session) === JSON.stringify([0, notice.seq, d.call, d.result]), before(session));
+  check("create 已随第一次折叠收走，需求 done 的调用返回还在",
+    session.live().includes(d.call) && session.live().includes(d.result) &&
+      !session.live().includes(c.call) && !session.live().includes(c.result));
+  check("真人消息、start、plan、任务 done 都被收走",
+    [u1, s, p, task].every((each) => !session.live().includes(typeof each === "number" ? each : each.call) &&
+      !session.live().includes(typeof each === "number" ? each : each.result)));
+  check("游标记下的是刚插入的通告", cursors.foldedAt === notice.seq, JSON.stringify(cursors));
+  check("只有一条通告", countNotices(session) === 1);
+}
+
+// ---------------------------------------------------------------- 场景 4
+
+console.log("\n场景 4 · 需求折完之后不再重复折，之后的过程也不再折");
+{
+  const session = makeSession();
+  boot(session);
+  const c = create(session, "c1");
+  work(session, 8);
+  const d = doneFor(session, "R1", "d1");
+  check("第一次：没有上一张通告，从最前面收起", foldOnce(ctx, session, planWith(), storeWithNotes()) === true);
+  const notice = lastNotice(session);
+  const snap = before(session);
+
+  check("紧接着算区间：自己的 create 已收走，返回 null", foldRange(session, planWith()) === null);
+  check("再折一次不折、不插第二条通告、表层不变",
+    foldOnce(ctx, session, planWith(), storeWithNotes()) === false && countNotices(session) === 1 && before(session) === snap,
+    before(session));
+
+  work(session, 6);
+  check("需求完成后又干活（没有新的 done）：仍然不折",
+    foldOnce(ctx, session, planWith(), storeWithNotes()) === false && countNotices(session) === 1,
+    before(session));
+  const t = doneFor(session, "t-next", "d-task");
+  check("之后的任务 done 也不折",
+    foldRange(session, planWith()) === null && foldOnce(ctx, session, planWith(), storeWithNotes()) === false,
+    `range=${JSON.stringify(foldRange(session, planWith()))}`);
+  check("需求 done、后一段过程与任务 done 都还在，通告仍只有一条",
+    [d, t].every((each) => session.live().includes(each.call) && session.live().includes(each.result)) &&
+      session.live().includes(t.call) && countNotices(session) === 1 &&
+      !session.live().includes(c.call),
+    before(session));
+  check("原来的通告与正文都没变", notice !== null && noticesOf(session).length === 1 && lastNotice(session).text === notice.text);
+}
+
+// ---------------------------------------------------------------- 场景 5
+
+console.log("\n场景 5 · 连续完成多条需求：上一张通告保留，新折叠从最近一张通告之后开始");
+{
+  const session = makeSession();
+  boot(session);
+  const c1 = create(session, "c1", "R1");
+  fileCall(session, "write", "C:/w/r1.js", "w-r1");
+  work(session, 2);
+  const d1 = doneFor(session, "R1", "d-r1");
+  check("R1 首次折成功", foldOnce(ctx, session, planWith("R1", "done"), storeWithNotes()) === true);
+  const n1 = lastNotice(session);
+  const afterR1 = before(session);
+  check("R1 折完后：系统提示词、通告、R1 done 的调用与返回",
+    session.live().length === 4 && n1 !== null && n1.text.includes("C:/w/r1.js"), afterR1);
+  check("R1 的通告里含 R1 写的文件", n1 !== null && n1.text.includes("C:/w/r1.js") && !n1.text.includes("r2.js"), JSON.stringify(n1?.text));
+
+  // R2：真人消息、create、start、文件写入、任务 done 都要进这次折叠；R1 的 done 调用返回也在上一张通告之后。
+  const u2 = humanSay(session, "第二个需求");
+  const c2 = create(session, "c2", "R2");
+  work(session, 2);
+  const s2 = start(session, "s2", "R2");
+  fileCall(session, "write", "C:/w/r2.js", "w-r2");
+  const p2 = plan(session, "p2", "R2");
+  work(session, 4);
+  const t2 = doneFor(session, "t-2", "d-t2");
+  work(session, 2);
+  const d2 = doneFor(session, "R2", "d-r2");
+  const live2 = session.live();
+
+  const range2 = foldRange(session, planWith("R2", "done"));
+  check("第二条需求：起点是上一张通告（N1）之后",
+    range2 !== null && range2.from === live2.indexOf(n1.seq) + 1, `range=${JSON.stringify(range2)}`);
+  check("第二条需求：终点是这次 done 的调用之前",
+    range2 !== null && range2.to === live2.indexOf(d2.call) - 1, `range=${JSON.stringify(range2)}`);
+  check("区间包含 R1 的 done 调用返回、新真人消息、create、start、plan、任务 done 与写文件",
+    range2 !== null &&
+      [d1.call, d1.result, u2, c2.call, c2.result, s2.call, s2.result, p2.call, p2.result, t2.call, t2.result]
+        .every((seq) => range2.shadowed.includes(seq)),
+    `shadowed=${JSON.stringify(range2?.shadowed)}`);
+  check("区间不含系统提示词、N1、R2 done 的调用与返回",
+    range2 !== null && ![0, n1.seq, d2.call, d2.result].some((seq) => range2.shadowed.includes(seq)),
+    `shadowed=${JSON.stringify(range2?.shadowed)}`);
+  check("预览认出是 R2 的需求完成折叠",
+    previewFold(session, planWith("R2", "done")).folds === true &&
+      previewFold(session, planWith("R2", "done")).requirementId === "R2" &&
+      previewFold(session, planWith("R2", "done")).blocked === null);
+
+  const hidden2 = range2.shadowed.length;
+  check("第二次折叠成功", foldOnce(ctx, session, planWith("R2", "done"), storeWithNotes()) === true);
+  const notices2 = noticesOf(session);
+  const n2 = notices2[notices2.length - 1];
+  check("现在有两张通告，第一张原样保留在原来的位置",
+    notices2.length === 2 && notices2[0].seq === n1.seq && notices2[0].text === n1.text, JSON.stringify(notices2));
+  check(`第二张通告只报这次收走的 ${hidden2} 条`,
+    hidden2 > 0 && n2.text === `tree_task消息：此处隐藏了${hidden2}条过程上下文。\n其中修改或生成了文件：\nC:/w/r2.js`,
+    JSON.stringify(n2?.text));
+  check("新通告不重复列上一张通告里的文件",
+    !n2.text.includes("r1.js"), JSON.stringify(n2.text));
+  check("上下文变成：系统提示词、N1、N2、R2 done 的调用与返回",
+    before(session) === JSON.stringify([0, n1.seq, n2.seq, d2.call, d2.result]), before(session));
+  check("R1 的 done 与 R2 的 create / start / plan / 任务 done 都已被收走",
+    [d1.call, d1.result, c2.call, c2.result, s2.call, s2.result, p2.call, p2.result, t2.call, t2.result]
+      .every((seq) => !session.live().includes(seq)), before(session));
+  check("刚折完不会重复折", foldRange(session, planWith("R2", "done")) === null);
+
+  // R3：锚点必须是最新的一张 N2，而不是更早的 N1。
+  const u3 = humanSay(session, "第三个需求");
+  const c3 = create(session, "c3", "R3");
+  work(session, 1);
+  const d3 = doneFor(session, "R3", "d-r3");
+  const live3 = session.live();
+  const range3 = foldRange(session, planWith("R3", "done"));
+  check("第三条需求：起点是最新一张通告（N2）之后，不是 N1",
+    range3 !== null && range3.from === live3.indexOf(n2.seq) + 1 && range3.from > live3.indexOf(n1.seq),
+    `range=${JSON.stringify(range3)}`);
+  check("第三条需求的区间包含 R2 done、新真人消息、create、过程",
+    range3 !== null && [d2.call, d2.result, u3, c3.call, c3.result].every((seq) => range3.shadowed.includes(seq)) &&
+      ![n1.seq, n2.seq, d3.call, d3.result].some((seq) => range3.shadowed.includes(seq)),
+    `shadowed=${JSON.stringify(range3?.shadowed)}`);
+  check("第三次折叠成功", foldOnce(ctx, session, planWith("R3", "done"), storeWithNotes()) === true);
+  const notices3 = noticesOf(session);
+  const n3 = notices3[notices3.length - 1];
+  check("三张通告：前两张原样保留，第三张接在最后",
+    notices3.length === 3 && notices3[0].seq === n1.seq && notices3[0].text === n1.text &&
+      notices3[1].seq === n2.seq && notices3[1].text === n2.text,
+    JSON.stringify(notices3));
+  check("三张通告按顺序都还在表层，R3 done 在最末",
+    before(session) === JSON.stringify([0, n1.seq, n2.seq, n3.seq, d3.call, d3.result]), before(session));
+  check("第三张通告条数等于本次收走的节点数",
+    n3.text.startsWith(`tree_task消息：此处隐藏了${range3.shadowed.length}条过程上下文。`), JSON.stringify(n3.text));
+}
+
+// ---------------------------------------------------------------- 场景 6
+
+console.log("\n场景 6 · 首条需求紧接 create 就完成：从最前面收起，create 也被收走");
+{
+  const session = makeSession();
+  systemOnly(session);
+  const c = create(session, "c1");
+  const d = doneFor(session, "R1", "d1");
+  const range = foldRange(session, planWith("R1", "done"));
+  check("区间是 create 的调用与返回两条（系统提示词之后）",
+    range !== null && range.from === 1 && range.shadowed.length === 2 && range.shadowed.includes(c.call) && range.shadowed.includes(c.result),
+    JSON.stringify(range));
+  check("没有真人消息，照折成 2 条通告", foldOnce(ctx, session, planWith("R1", "done")) === true &&
+    lastNotice(session)?.text === "tree_task消息：此处隐藏了2条过程上下文。", JSON.stringify(lastNotice(session)));
+  const after = session.live();
+  check("折后只剩系统提示词、通告、done 的调用与返回",
+    after.length === 4 && after[0] === 0 && after[1] === lastNotice(session).seq && after[2] === d.call && after[3] === d.result,
+    JSON.stringify(after));
+}
+
+// ---------------------------------------------------------------- 场景 7
+
+console.log("\n场景 7 · 只有工具调用、没有任何正文的需求照样整段收起");
+{
+  const session = makeSession();
+  systemOnly(session);
+  const c = create(session, "c1", "R1");
+  const w = writeRequirement(session, "confirm", "w1");
+  const s = start(session, "s1");
+  const p = plan(session, "p1");
+  const d = doneFor(session, "R1", "d1");
+  const range = foldRange(session, planWith("R1", "done"));
+  check("只有调用与返回：区间是 create / confirm / start / plan 的 8 个节点",
+    range !== null && range.from === 1 && range.shadowed.length === 8, JSON.stringify(range));
+  check("照折成一条通告", foldOnce(ctx, session, planWith("R1", "done")) === true &&
+    lastNotice(session)?.text === "tree_task消息：此处隐藏了8条过程上下文。", JSON.stringify(lastNotice(session)));
+  check("所有调用返回都被收走，需求 done 的调用返回还在",
+    [c, w, s, p].every((each) => !session.live().includes(each.call) && !session.live().includes(each.result)) &&
+      session.live().includes(d.call) && session.live().includes(d.result));
+}
+
+// ---------------------------------------------------------------- 场景 8
+
+console.log("\n场景 8 · 夹着没写进需求的真人消息：需求完成时也不折");
 {
   const session = makeSession();
   boot(session);
   create(session, "c1");
+  start(session, "s1");
+  work(session, 4);
+  const said = humanSay(session, "改成深色");
+  work(session, 4);
+  const d = doneFor(session, "R1", "d1");
+  const snap = before(session);
+
+  const preview = previewFold(session, planWith());
+  check("预览报出被挡住、以及是哪一条用户消息",
+    preview.folds === true && preview.blocked?.seq === said, JSON.stringify(preview));
+  check("一个节点都不动", foldOnce(ctx, session, planWith(), storeWithNotes()) === false);
+  check("用户消息与整段过程都还在，也没有注入通告",
+    before(session) === snap && session.live().includes(said) && countNotices(session) === 0 && session.live().includes(d.call),
+    before(session));
+}
+
+// ---------------------------------------------------------------- 场景 9
+
+console.log("\n场景 9 · 用户消息写进需求之后再完成需求：从最前面整段照折");
+{
+  const session = makeSession();
+  const u1 = boot(session);
+  const c = create(session, "c1");
   start(session, "s1");
   work(session, 3);
   const said = humanSay(session, "改成深色");
   work(session, 3);
   const w = writeRequirement(session, "update", "w1");
   work(session, 3);
-  const d = doneFor(session, "t-1", "d1");
-
-  const preview = previewFold(session, planWith());
-  check("区间里有用户消息，但它后面写过需求 → 不挡", preview.folds === true && preview.blocked === null,
-    JSON.stringify(preview));
-  check("照折", foldOnce(ctx, session, planWith(), storeWithNotes()) === true);
-  check("那条用户消息被收走了", !session.live().includes(said), `surface = ${JSON.stringify(session.live())}`);
-  check("写需求的那次调用也随过程收走",
-    !session.live().includes(w.call) && lastNotice(session) !== null);
-  check("done 的调用与返回留在表层", session.live().includes(d.call) && session.live().includes(d.result));
-}
-
-console.log("\n场景 16 · 用户的话没写进需求，就不收，并且说得出是哪一条");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  start(session, "s1");
-  work(session, 4);
-  const said = humanSay(session, "改成深色");
-  work(session, 4);
-  const d = doneFor(session, "t-1", "d1");
-
-  const preview = previewFold(session, planWith());
-  check("预览报出被挡住、以及是哪一条用户消息", preview.folds === true && preview.blocked?.seq === said,
-    JSON.stringify(preview));
-  check("一个节点都不动", foldOnce(ctx, session, planWith(), storeWithNotes()) === false);
-  check("用户消息与那条过程都还在",
-    session.live().includes(said) && countNotices(session) === 0 && session.live().includes(d.call),
-    `surface = ${JSON.stringify(session.live())}`);
-}
-
-console.log("\n场景 17 · 需求完成后把它整条收成一条");
-{
-  const session = makeSession();
-  boot(session);
-  const c = create(session, "c1");
-  start(session, "s1");
-  work(session, 8);
-  const d1 = doneFor(session, "t-1", "d1"); // 任务完成：先折一段
-  foldOnce(ctx, session);
-  const midNotice = lastNotice(session);
-  check("任务完成先折出一段通告", midNotice !== null);
-
-  work(session, 4);
-  const d2 = doneFor(session, "R1", "d2"); // 需求完成：整条收走
-  const range = foldRange(session, planWith());
-  check("起点一路退到这条需求开工的那次 create",
-    range !== null && range.from === session.live().indexOf(c.result) + 1,
-    `range=${JSON.stringify(range)}`);
-  check("中间那条任务级通告也在区间里", range !== null && range.shadowed.includes(midNotice.seq));
-
-  foldOnce(ctx, session, planWith(), storeWithNotes());
-  check("收完只剩一条通告", countNotices(session) === 1, `surface = ${JSON.stringify(session.live())}`);
-  check("通告只写条数，不点名需求", lastNotice(session)?.text === "tree_task消息：此处隐藏了13条过程上下文。",
-    JSON.stringify(lastNotice(session)?.text));
-  check("create 与需求 done 的调用返回都还在",
-    [c, d2].every((each) => session.live().includes(each.call) && session.live().includes(each.result)));
-  check("任务 done 的那次调用也被收走了（它属于这条需求的过程）",
-    !session.live().includes(d1.call));
-}
-
-console.log("\n场景 17b · 需求折完之后，每个 step 都不能再空折一次");
-{
-  const session = makeSession();
-  boot(session);
-  const c = create(session, "c1");
-  work(session, 8);
-  doneFor(session, "R1", "d1");
-  check("第一次：需求整条收起", foldOnce(ctx, session, planWith(), storeWithNotes()) === true);
-  check("收起后只有一条通告", countNotices(session) === 1, `surface = ${JSON.stringify(session.live())}`);
-
-  // 以前这里会一直折下去：done 的调用留在表层，终点每次都落在它上面，而区间里只剩刚插进去的通告。
-  const again = foldRange(session, planWith());
-  check("紧接着再算一次区间：只剩通告，返回 null", again === null, `range = ${JSON.stringify(again)}`);
-  check("不再折、也不再插第二条通告",
-    foldOnce(ctx, session, planWith(), storeWithNotes()) === false && countNotices(session) === 1,
-    `surface = ${JSON.stringify(session.live())}`);
-
-  work(session, 2);
-  check("后面又来了一段过程（没有新的边界调用）：仍然不折",
-    foldOnce(ctx, session, planWith(), storeWithNotes()) === false && countNotices(session) === 1,
-    `surface = ${JSON.stringify(session.live())}`);
-  check("那次 create 的调用与返回都还在", session.live().includes(c.call) && session.live().includes(c.result));
-}
-
-console.log("\n场景 17c · 需求整条全是工具调用、没有一段正文，也要收");
-{
-  // 生产现场就是这样：确认、开工、建计划、完成，一路只有工具调用，
-  // 没有 assistant 的正文。照「只数正文」判会永远判成没内容，整条收不走。
-  const session = makeSession();
-  boot(session);
-  const c = create(session, "c1", "R1");
-  writeRequirement(session, "confirm", "w1");
-  start(session, "s1");
-  plan(session, "p1");
   const d = doneFor(session, "R1", "d1");
 
+  const preview = previewFold(session, planWith());
+  check("最新的用户消息之后写过需求 → 不挡", preview.folds === true && preview.blocked === null, JSON.stringify(preview));
   const range = foldRange(session, planWith());
-  check(
-    "只有调用没有正文：照样从 create 之后收起",
-    range !== null && range.from === session.live().indexOf(c.result) + 1,
-    `range=${JSON.stringify(range)}`,
-  );
-  check("照折，只留一条通告", foldOnce(ctx, session, planWith(), storeWithNotes()) === true && countNotices(session) === 1);
-  check("create 与需求 done 的调用返回还在", session.live().includes(c.call) && session.live().includes(d.call) && session.live().includes(d.result));
+  check("起点是最前面（系统提示词之后）", range !== null && range.from === 1, JSON.stringify(range));
+  check("照折", foldOnce(ctx, session, planWith(), storeWithNotes()) === true);
+  check("前后两条用户消息、create、写需求的调用都被收走",
+    [u1, said, c.call, c.result, w.call, w.result].every((seq) => !session.live().includes(seq)), before(session));
+  check("上下文只剩系统提示词、通告、需求 done 的调用返回",
+    before(session) === JSON.stringify([0, lastNotice(session).seq, d.call, d.result]), before(session));
+  check("只剩一条通告", countNotices(session) === 1);
 }
 
-console.log("\n场景 18 · 通告带上区间里写过或改过的笔记");
+// ---------------------------------------------------------------- 场景 10
+
+console.log("\n场景 10 · 需求完成的通告附上改动文件与笔记");
 {
   const session = makeSession();
   boot(session);
-  const c = create(session, "c1");
+  create(session, "c1");
   start(session, "s1");
-  work(session, 8);
-  // 笔记写在 done 之前：位置落在第一次折叠的区间里（done 的调用与返回不进区间）。
+  work(session, 3);
+  fileCall(session, "read", "C:/w/a.js", "r1");
+  fileCall(session, "read", "C:/w/a.js", "r2");
+  fileCall(session, "write", "C:/w/c.js", "w1");
+  fileCall(session, "edit", "C:/w/c.js", "e1");
+  fileCall(session, "write", "C:/w/d.js", "w2");
+  toolCall(session, "pwsh", { command: "node x.js" }, "p1");
+  work(session, 3);
   const noteSeq = session.live()[session.live().length - 1];
-  doneFor(session, "t-1", "d1");
+  const d = doneFor(session, "R1", "d1");
 
-  const firstNotes = [{ key: "构建入口", text: "用 build.ps1", rev: 1, at: 1, seq: noteSeq }];
-  foldOnce(ctx, session, planWith(), storeWithNotes(firstNotes));
-  const first = lastNotice(session);
-  check("第一次折叠的通告带上笔记",
-    first !== null &&
-      first.text.includes("这段里写过或改过的笔记：") &&
-      first.text.includes("· 构建入口 (r1)：用 build.ps1"),
-    JSON.stringify(first?.text));
+  const range = foldRange(session, planWith("R1", "done"));
+  const files = touchedFiles(session, range.shadowed);
+  check("touchedFiles 如实报出读与写",
+    files.read.length === 1 && files.read[0] === "C:/w/a.js" &&
+      files.write.length === 2 && files.write[0] === "C:/w/c.js" && files.write[1] === "C:/w/d.js",
+    JSON.stringify(files));
 
-  work(session, 4);
-  const noteSeq2 = session.live()[session.live().length - 1];
-  doneFor(session, "R1", "d2");
-  // 需求级折叠把旧通告一起收走：笔记从旧通告正文里捡回来，
-  // 同一名字以修订号大的那份为准。
-  const secondNotes = [{ key: "构建入口", text: "改用 build2.ps1", rev: 2, at: 2, seq: noteSeq2 }];
-  foldOnce(ctx, session, planWith(), storeWithNotes(secondNotes));
-  const second = lastNotice(session);
-  check("需求级折叠从旧通告捡回笔记，并带上新值",
-    second !== null &&
-      second.text.includes("· 构建入口 (r2)：改用 build2.ps1") &&
-      !second.text.includes("用 build.ps1"),
-    JSON.stringify(second?.text));
-  check("上下文里仍然只有一条通告", countNotices(session) === 1);
-  check("create 还在", session.live().includes(c.call));
+  const notes = [
+    { key: "构建入口", text: "用 build.ps1", rev: 1, at: 1, seq: noteSeq },
+    { key: "构建入口", text: "改用 build2.ps1", rev: 2, at: 2, seq: noteSeq },
+    { key: "代码风格", text: "先读再改", rev: 1, at: 1, seq: noteSeq },
+  ];
+  check("照折", foldOnce(ctx, session, planWith("R1", "done"), storeWithNotes(notes)) === true);
+  const notice = lastNotice(session);
+  check("只列写入的文件、去重、不列读过的文件",
+    notice.text.includes("其中修改或生成了文件：") &&
+      notice.text.includes("C:/w/c.js") && notice.text.includes("C:/w/d.js") &&
+      notice.text.split("C:/w/c.js").length - 1 === 1 &&
+      !notice.text.includes("C:/w/a.js"),
+    JSON.stringify(notice.text));
+  check("同名笔记取修订号大的，另一条也在",
+    notice.text.includes("这段里写过或改过的笔记：") &&
+      notice.text.includes("· 构建入口 (r2)：改用 build2.ps1") &&
+      notice.text.includes("· 代码风格 (r1)：先读再改") &&
+      !notice.text.includes("用 build.ps1"),
+    JSON.stringify(notice.text));
+  check("通告不带活跃需求指针", !notice.text.includes("活跃需求"));
+  check("上下文只剩系统提示词、通告、需求 done 的调用返回",
+    before(session) === JSON.stringify([0, notice.seq, d.call, d.result]), before(session));
 }
 
-console.log("\n场景 19 · 通告不带活跃需求指针");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  start(session, "s1");
-  work(session, 8);
-  doneFor(session, "t-1", "d1");
-  foldOnce(ctx, session, { version: 3, goals: [{ id: "R9", title: "别的", status: "done", archived: false, prerequisites: [], versions: [], tasks: [] }] }, storeWithNotes());
-  check("通告只讲折叠，不提示还有几条需求",
-    lastNotice(session) !== null && !lastNotice(session)?.text.includes("活跃需求"),
-    JSON.stringify(lastNotice(session)?.text));
-  check("没有需求时也没有这句", activePointerIsSilent());
+// ---------------------------------------------------------------- 场景 11
 
-  function activePointerIsSilent() {
-    const other = makeSession();
-    boot(other);
-    create(other, "c2");
-    start(other, "s2");
-    work(other, 8);
-    doneFor(other, "t-1", "d2");
-    foldOnce(ctx, other, { version: 3, goals: [] }, storeWithNotes());
-    return !lastNotice(other)?.text.includes("活跃需求");
-  }
-}
-
-// ---------------------------------------------------------------- 场景 20
-
-console.log("\n场景 20 · start 只记录位置，不触发折叠");
-{
-  const session = makeSession();
-  boot(session);
-  create(session, "c1");
-  work(session, 4);
-  const s1 = start(session, "s1");
-
-  check("start 之后没有 done：这一轮不折", foldRange(session) === null, JSON.stringify(foldRange(session)));
-  check("折一次也不会插通告", foldOnce(ctx, session) === false && countNotices(session) === 0);
-  check("start 的调用与返回都在", session.live().includes(s1.call) && session.live().includes(s1.result));
-}
-
-// ---------------------------------------------------------------- 场景 21
-
-console.log("\n场景 21 · start 之后的第一次 done：从 start 折到 done");
+console.log("\n场景 11 · 区间内旧版任务级折叠通告随需求一起收走，里面的笔记捡回来");
 {
   const session = makeSession();
   boot(session);
   const c = create(session, "c1");
+  work(session, 2);
+  // 旧版任务级折叠落下的通告（真实形状：user/message + plugin notice + 可解析的笔记行）。
+  // 它落在当前需求的 create 之后，是当前过程的中间产物，不是上一张折叠通告。
+  const oldText =
+    "tree_task消息：此处隐藏了4条过程上下文。\n这段里写过或改过的笔记：\n" +
+    "· 构建入口 (r1)：用 build.ps1\n· 发布约定 (r1)：只在周五发布";
+  const oldNotice = session.append(
+    "user/message",
+    {
+        id: "tt-fold-old",
+        role: "user",
+        content: [{ type: "text", text: oldText }],
+        source: { kind: "plugin:dsh-tree-task-flow", form: "notice", summary: "树形任务流 · 此处隐藏了4条过程上下文" },
+    },
+    { surfaceOp: "append" },
+  ).seq;
+  work(session, 2);
+  const d = doneFor(session, "R1", "d1");
+
+  const range = foldRange(session, planWith("R1", "done"));
+  check("create 之后、done 之前的旧通告算区间内：从最前面收起并包含它",
+    range !== null && range.from === 1 && range.shadowed.includes(oldNotice), JSON.stringify(range));
+  const newer = [{ key: "构建入口", text: "改用 build2.ps1", rev: 2, at: 2, seq: oldNotice }];
+  check("照折", foldOnce(ctx, session, planWith("R1", "done"), storeWithNotes(newer)) === true);
+  const notice = lastNotice(session);
+  check("旧通告不在了，只剩一条新通告", !session.live().includes(oldNotice) && countNotices(session) === 1, before(session));
+  check("旧通告里的笔记被捡回来：同名取新修订，没有新值的保留旧值",
+    notice.text.includes("· 构建入口 (r2)：改用 build2.ps1") &&
+      !notice.text.includes("用 build.ps1") &&
+      notice.text.includes("· 发布约定 (r1)：只在周五发布"),
+    JSON.stringify(notice.text));
+  check("create 已被收走，需求 done 的调用返回还在",
+    !session.live().includes(c.call) && !session.live().includes(c.result) &&
+      session.live().includes(d.call) && session.live().includes(d.result));
+}
+
+// ---------------------------------------------------------------- 场景 12
+
+console.log("\n场景 12 · 其他插件通知不是折叠位置：没有真正的折叠通告时仍从最前面收起");
+{
+  const session = makeSession();
+  const u1 = boot(session);
+  const resumed = otherNotice(session, "恢复续行", "继续上次中断的工作。", "tt-resume-1");
+  const compacted = otherNotice(session, "上下文被压缩，计划树仍在", "tree_task消息：上下文刚被压缩过，计划树没有被压缩。", "tt-compact-1");
+  const c = create(session, "c1");
+  work(session, 2);
+  const d = doneFor(session, "R1", "d1");
+
+  const range = foldRange(session, planWith("R1", "done"));
+  check("恢复续行、压缩提醒都不算发生折叠的位置：起点仍是下标 1",
+    range !== null && range.from === 1, JSON.stringify(range));
+  check("这两条插件通知落在区间里，会被一起收走",
+    range !== null && range.shadowed.includes(resumed) && range.shadowed.includes(compacted), JSON.stringify(range?.shadowed));
+  check("照折，真实真人消息与 create 一起收走", foldOnce(ctx, session, planWith("R1", "done")) === true);
+  check("折后只有系统提示词、一条折叠通告、R1 done 的调用返回",
+    before(session) === JSON.stringify([0, lastNotice(session).seq, d.call, d.result]), before(session));
+  check("恢复续行与压缩提醒没有留下来，也没有被误算成第二条折叠通告",
+    !session.live().includes(resumed) && !session.live().includes(compacted) && countNotices(session) === 1 &&
+      !session.live().includes(u1) && !session.live().includes(c.call), before(session));
+}
+
+// ---------------------------------------------------------------- 场景 13
+
+console.log("\n场景 13 · 上一张通告之后又来了其他插件通知：锚点仍是上一张折叠通告");
+{
+  const session = makeSession();
+  boot(session);
+  create(session, "c1");
+  work(session, 2);
+  doneFor(session, "R1", "d-r1");
+  check("R1 先折出第一张通告", foldOnce(ctx, session, planWith("R1", "done")) === true && countNotices(session) === 1);
+  const n1 = lastNotice(session);
+
+  const resumed = otherNotice(session, "恢复续行", "继续上次中断的工作。", "tt-resume-2");
+  const u2 = humanSay(session, "第二个需求");
+  const c2 = create(session, "c2", "R2");
+  work(session, 3);
+  const d2 = doneFor(session, "R2", "d-r2");
+  const live = session.live();
+  const range = foldRange(session, planWith("R2", "done"));
+  check("起点是上一张折叠通告之后，不是恢复续行通知之后",
+    range !== null && range.from === live.indexOf(n1.seq) + 1 && range.from < live.indexOf(resumed), JSON.stringify(range));
+  check("区间包含 R1 done 调用返回、恢复续行通知、新真人消息、create 与过程",
+    range !== null &&
+      [resumed, u2, c2.call, c2.result].every((seq) => range.shadowed.includes(seq)) &&
+      ![n1.seq, d2.call, d2.result].some((seq) => range.shadowed.includes(seq)),
+    JSON.stringify(range?.shadowed));
+  check("照折", foldOnce(ctx, session, planWith("R2", "done")) === true);
+  const notices = noticesOf(session);
+  check("N1 保留、N2 接在它后面，恢复续行被收进 N2",
+    notices.length === 2 && notices[0].seq === n1.seq && notices[0].text === n1.text &&
+      !session.live().includes(resumed) &&
+      before(session) === JSON.stringify([0, n1.seq, notices[1].seq, d2.call, d2.result]),
+    before(session));
+}
+
+// ---------------------------------------------------------------- 场景 14
+
+console.log("\n场景 14 · 两条需求交错：先完成的按规则从最前面收起，后来者自己的 create 已不在就不再折");
+{
+  const session = makeSession();
+  boot(session);
+
+  // R1 先开场、做了一段，还没完成。
+  const r1 = create(session, "c1", "R1");
   work(session, 4);
-  const s1 = start(session, "s1");
-  work(session, 8);
-  const d = doneFor(session, "t-1", "d1");
+  const r1Work = session.live()[session.live().length - 1];
+
+  // 中途开 R2 并完成它。此前没有折叠过，所以按「没有就折到最前面」处理。
+  const r2 = create(session, "c2", "R2");
+  work(session, 4);
+  const d2 = doneFor(session, "R2", "d2");
   const live = session.live();
 
-  const range = foldRange(session);
-  check(
-    "起点在 start 的返回之后",
-    range !== null && range.from === live.indexOf(s1.result) + 1,
-    `range=${JSON.stringify(range)}`,
-  );
-  check("终点在 done 调用之前", range !== null && range.to === live.indexOf(d.call) - 1);
-  check(
-    "收走 start 之后的 16 个节点（8 条正文 + tool/result）",
-    foldOnce(ctx, session) === true && lastNotice(session)?.text === "tree_task消息：此处隐藏了16条过程上下文。",
-    JSON.stringify(lastNotice(session)?.text),
-  );
-  check(
-    "start 与 done 的调用返回都在",
-    [s1, d].every((each) => session.live().includes(each.call) && session.live().includes(each.result)),
-  );
-  check("create 没有进区间", session.live().includes(c.call) && session.live().includes(c.result));
-}
-
-// ---------------------------------------------------------------- 场景 22
-
-console.log("\n场景 22 · 需求完成时把 start 之前那段一起收走");
-{
-  const session = makeSession();
-  boot(session);
-  const c = create(session, "c1");
-  work(session, 2);
-  const s1 = start(session, "s1");
-  work(session, 8);
-  doneFor(session, "t-1", "d1");
-  foldOnce(ctx, session);
-  const mid = lastNotice(session);
-
-  work(session, 2);
-  const d2 = doneFor(session, "R1", "d2");
-  const range = foldRange(session, planWith());
-  check(
-    "起点退到这条需求开工的那次 create",
-    range !== null && range.from === session.live().indexOf(c.result) + 1,
-    `range=${JSON.stringify(range)}`,
-  );
-  check("中间那条任务级通告也在区间里", range !== null && range.shadowed.includes(mid.seq));
-
-  foldOnce(ctx, session, planWith());
-  check("收完只剩一条通告", countNotices(session) === 1, `surface = ${JSON.stringify(session.live())}`);
-  check(
-    "create 与需求 done 的调用返回都还在",
-    [c, d2].every((each) => session.live().includes(each.call) && session.live().includes(each.result)),
-  );
-  check("start 的调用随过程收走", !session.live().includes(s1.call));
-}
-
-// ---------------------------------------------------------------- 场景 23
-
-console.log("\n场景 23 · 被挡的段落等需求完成时补收");
-{
-  const session = makeSession();
-  boot(session);
-  const c = create(session, "c1");
-  start(session, "s1");
-  work(session, 2);
-  const said = humanSay(session, "改成深色");
-  work(session, 8);
-  doneFor(session, "t-1", "d1");
-  check("被挡：普通 done 不折", foldOnce(ctx, session, planWith()) === false && countNotices(session) === 0);
-
-  writeRequirement(session, "update", "w1");
-  work(session, 1);
-  const d2 = doneFor(session, "R1", "d2");
-  check(
-    "需求完成时区间里写过需求，不挡",
-    previewFold(session, planWith()).blocked === null,
-    JSON.stringify(previewFold(session, planWith())),
-  );
-  check("照折", foldOnce(ctx, session, planWith()) === true);
-  check("用户消息被收走", !session.live().includes(said));
-  check("只剩一条通告", countNotices(session) === 1);
-  check(
-    "create 与需求 done 的调用返回还在",
-    [c, d2].every((each) => session.live().includes(each.call) && session.live().includes(each.result)),
-  );
-}
-
-// ---------------------------------------------------------------- 场景 24
-
-console.log("\n场景 24 · 阈值按这一次 done 的区间算：不足 8 条不折，够了当场折");
-{
-  // start 之后 7 轮，一次 done —— 7 条正文，不够
-  const short = makeSession();
-  boot(short);
-  create(short, "c1");
-  start(short, "s1");
-  work(short, 7);
-  done(short, "d1");
-  check("区间里 7 条正文，不到 8 条：不折",
-    foldRange(short) === null && foldOnce(ctx, short) === false && countNotices(short) === 0,
-    `range=${JSON.stringify(foldRange(short))}`);
-
-  // 接着再 1 轮、第二个 done —— 区间从上一次 done 起算，只剩 1 条，仍然不折
-  work(short, 1);
-  done(short, "d2");
-  check("第二次 done 的区间只有 1 条：仍然不折",
-    foldRange(short) === null && foldOnce(ctx, short) === false && countNotices(short) === 0,
-    `range=${JSON.stringify(foldRange(short))}`);
-
-  // 一次性 8 轮，一次 done —— 8 条正文，当场折
-  const enough = makeSession();
-  boot(enough);
-  create(enough, "c1");
-  start(enough, "s1");
-  work(enough, 8);
-  const d3 = done(enough, "d3");
-  check("区间里正好 8 条正文：当场折",
-    foldOnce(ctx, enough) === true && countNotices(enough) === 1,
-    `range=${JSON.stringify(foldRange(enough))}`);
-  check("折走 16 个节点（8 条正文 + 8 条工具结果）",
-    lastNotice(enough)?.text === "tree_task消息：此处隐藏了16条过程上下文。",
-    JSON.stringify(lastNotice(enough)?.text));
-  check("done 的调用返回还在表层",
-    enough.live().includes(d3.call) && enough.live().includes(d3.result),
-    `surface = ${JSON.stringify(enough.live())}`);
-
-  // 三个步骤各 2–4 轮：每次 done 的区间都不到 8 条，一条都不折
-  const steps = makeSession();
-  boot(steps);
-  create(steps, "c1");
-  start(steps, "s1");
-  work(steps, 3);
-  done(steps, "e1");
-  work(steps, 4);
-  done(steps, "e2");
-  work(steps, 2);
-  done(steps, "e3");
-  check("三个步骤各 2–4 轮：每次区间都不到 8 条，全程一条通告都没有",
-    foldOnce(ctx, steps) === false && countNotices(steps) === 0,
-    `surface = ${JSON.stringify(steps.live())}`);
-}
-
-// ---------------------------------------------------------------- 场景 25
-
-console.log("\n场景 25 · 两条需求交错：R2 的折叠不碰 R1 的 create 与通告");
-{
-  const session = makeSession();
-  boot(session);
-
-  // R1 开场，做完一段并折过一次（留下一条通告）。
-  const r1 = create(session, "c1", "R1");
-  start(session, "s1");
-  work(session, 8);
-  done(session, "d1");
-  foldOnce(ctx, session);
-  const r1Notice = lastNotice(session);
-  check("R1 先折出一段", r1Notice !== null);
-
-  // R2 开场：它的 create 落在 R1 的通告之后。
-  const r2 = create(session, "c2", "R2");
-  work(session, 8);
-  const d2 = done(session, "d2");
-
-  check("R2 还没有 start / done 打头：这一轮不折",
-    foldRange(session) === null, `range=${JSON.stringify(foldRange(session))}`);
-  check("R1 的 create 与通告都还在",
-    session.live().includes(r1.call) && session.live().includes(r1.result) &&
-      session.live().includes(r1Notice.seq),
-    `surface = ${JSON.stringify(session.live())}`);
-
-  // R2 补一次 start，再完成：这一轮只收 R2 start 之后那段。
-  start(session, "s2");
-  work(session, 8);
-  const d3 = done(session, "d3");
-  const range = foldRange(session);
-  check("R2 的折叠起点在它自己的 start 之后",
-    range !== null && range.from === session.live().indexOf(session.live().find((seq) => seq === d3.call) ?? -1) - 16,
-    `range=${JSON.stringify(range)}`);
-  check("区间里没有 R1 的 create、通告，也没有 R2 自己的 create",
-    range !== null &&
-      !range.shadowed.includes(r1.call) &&
-      !range.shadowed.includes(r1.result) &&
-      !range.shadowed.includes(r1Notice.seq) &&
-      !range.shadowed.includes(r2.call),
+  const range = foldRange(session, planWith("R2", "done"));
+  check("起点是最前面（系统提示词之后），此前 R1 的 create 与过程也在此前未折叠的区间里",
+    range !== null && range.from === 1, JSON.stringify(range));
+  check("区间包含 R1 的 create 与过程、R2 的 create 与过程，不含 R2 done 的调用返回",
+    range !== null && [r1.call, r1.result, r1Work, r2.call, r2.result].every((seq) => range.shadowed.includes(seq)) &&
+      ![0, d2.call, d2.result].some((seq) => range.shadowed.includes(seq)),
     `shadowed=${JSON.stringify(range?.shadowed)}`);
 
-  const folded = foldOnce(ctx, session);
-  const after = session.live();
-  check("折完之后 R1 的 create、R1 的通告、R2 的 create 都还在",
-    folded === true &&
-      after.includes(r1.call) && after.includes(r1.result) &&
-      after.includes(r1Notice.seq) &&
-      after.includes(r2.call) && after.includes(r2.result),
-    `surface = ${JSON.stringify(after)}`);
+  check("照折", foldOnce(ctx, session, planWith("R2", "done")) === true);
+  check("折后只剩系统提示词、通告、R2 done 的调用返回",
+    before(session) === JSON.stringify([0, lastNotice(session).seq, d2.call, d2.result]), before(session));
+
+  // R1 之后才完成：它自己的 create 已经不在表层，不折也不越界。
+  doneFor(session, "R1", "d1");
+  const snap = before(session);
+  check("R1 的 create 已不在表层：不再折、不再插新通告",
+    foldRange(session, planWith("R1", "done")) === null &&
+      foldOnce(ctx, session, planWith("R1", "done")) === false &&
+      countNotices(session) === 1 && before(session) === snap, before(session));
+}
+
+// ---------------------------------------------------------------- 场景 15
+
+console.log("\n场景 15 · 找不到自己的 create：不折，也不拿别的需求的 create 顶替");
+{
+  const session = makeSession();
+  boot(session);
+  work(session, 3);
+  doneFor(session, "R1", "d1");
+  const snap = before(session);
+  check("表层根本没有 create：不折", foldRange(session, planWith()) === null && foldOnce(ctx, session, planWith()) === false && before(session) === snap);
+
+  const other = makeSession();
+  boot(other);
+  const c = create(other, "c1", "R9");
+  work(other, 3);
+  doneFor(other, "R1", "d1");
+  const snap2 = before(other);
+  check("只有 R9 的 create、完成的是 R1：不折",
+    foldRange(other, planWith("R1", "done")) === null &&
+      foldOnce(ctx, other, planWith("R1", "done")) === false &&
+      countNotices(other) === 0 && before(other) === snap2 && other.live().includes(c.call));
+}
+
+// ---------------------------------------------------------------- 场景 16
+
+console.log("\n场景 16 · 没有计划树或 done 指向的不是需求：一律不折");
+{
+  const session = makeSession();
+  boot(session);
+  create(session, "c1");
+  work(session, 8);
+  doneFor(session, "t-1", "d1");
+  const snap = before(session);
+  check("plan 为 null：不折", foldRange(session, null) === null && foldOnce(ctx, session, null) === false && before(session) === snap);
+  check("完成的是任务：不折", foldRange(session, planWith("R1", "pending")) === null && before(session) === snap && countNotices(session) === 0);
+
+  // 空表层 / 只有系统提示词。
+  const empty = makeSession();
+  check("空表层返回 null", foldRange(empty, planWith()) === null);
+  systemOnly(empty);
+  check("只有系统提示词时返回 null", foldRange(empty, planWith()) === null && foldOnce(ctx, empty, planWith()) === false);
+}
+
+// ---------------------------------------------------------------- 场景 17
+
+console.log("\n场景 17 · 注册到 agent/pre-step：完成任务不动，完成需求才折；连续需求逐张保留通告");
+{
+  const session = makeSession();
+  const handlers = [];
+  const fakeCtx = {
+    on(name, fn) {
+      if (name === "agent/pre-step") handlers.push(fn);
+    },
+    logger: ctx.logger,
+  };
+  let persisted = {};
+  let currentPlan = planWith("R1");
+  const fakeStore = {
+    readPlan: () => currentPlan,
+    readSurfaces: () => persisted,
+    writeSurfaces: (_id, value) => {
+      persisted = value;
+    },
+    readNotes: () => ({ version: 1, items: [], updatedAt: null }),
+  };
+  registerRegion(fakeCtx, { store: fakeStore });
+  check("注册了一个 agent/pre-step 监听", handlers.length === 1);
+  const payload = { agent: { session } };
+  const next = async () => ({ kind: "proceed" });
+
+  boot(session);
+  const c = create(session, "c1");
+  const s = start(session, "s1");
+  work(session, 10);
+  doneFor(session, "t-1", "d-task-1");
+  const snap1 = before(session);
+  await handlers[0](payload, next);
+  check("pre-step 遇到任务 done：表层一个节点都不动",
+    before(session) === snap1 && countNotices(session) === 0, before(session));
+
+  work(session, 10);
+  doneFor(session, "t-2", "d-task-2");
+  const snap2 = before(session);
+  await handlers[0](payload, next);
+  check("pre-step 遇到第二个任务 done：表层一个节点都不动",
+    before(session) === snap2 && countNotices(session) === 0, before(session));
+
+  work(session, 2);
+  const d = doneFor(session, "R1", "d-req");
+  await handlers[0](payload, next);
+  check("pre-step 遇到首次需求 done：从最前面折成一条通告", countNotices(session) === 1, before(session));
+  const n1 = lastNotice(session);
+  check("折后 create 与 start 已被收走，需求 done 的调用返回还在",
+    before(session) === JSON.stringify([0, n1.seq, d.call, d.result]),
+    before(session));
+  check("游标记下折叠通告位置并落盘",
+    persisted.foldedAt !== undefined && persisted.foldedAt === n1.seq,
+    JSON.stringify(persisted));
+  await handlers[0](payload, next);
+  check("再跑一轮 pre-step：不重复折", countNotices(session) === 1);
+  check("R1 的 create 与 start 已不在表层（确认第一次折叠把它们收走了）",
+    !session.live().includes(c.call) && !session.live().includes(c.result) && !session.live().includes(s.call) && !session.live().includes(s.result));
+
+  // 第二条需求：N1 保留，新通告接在 N1 之后，新游标指向新通告。
+  currentPlan = planWith("R2", "done");
+  humanSay(session, "第二个需求");
+  create(session, "c2", "R2");
+  work(session, 6);
+  const d2 = doneFor(session, "R2", "d-req-2");
+  await handlers[0](payload, next);
+  const afterR2 = noticesOf(session);
+  const n2 = afterR2[afterR2.length - 1];
+  check("第二条需求完成：N1 原样保留，新增一张 N2",
+    afterR2.length === 2 && afterR2[0].seq === n1.seq && afterR2[0].text === n1.text,
+    JSON.stringify(afterR2));
+  check("折后表层是系统提示词、N1、N2、R2 done 的调用返回",
+    before(session) === JSON.stringify([0, n1.seq, n2.seq, d2.call, d2.result]),
+    before(session));
+  check("游标改为记下新的通告 N2", persisted.foldedAt === n2.seq, JSON.stringify(persisted));
+  await handlers[0](payload, next);
+  check("第二条需求折完后再跑 pre-step：仍只有两张通告", countNotices(session) === 2);
 }
 
 // ---------------------------------------------------------------- 汇总

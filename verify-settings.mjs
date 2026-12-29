@@ -129,7 +129,7 @@ function tempRoot() {
   return mkdtempSync(join(tmpdir(), "tt-verify-settings-"));
 }
 
-/** 一份"还有进行中的步骤"的计划：两个开关的判据都要求它。 */
+/** 一份"还有进行中的任务"的计划：两个开关的判据都要求它。 */
 function makePlan() {
   return {
     version: 2,
@@ -145,7 +145,6 @@ function makePlan() {
             id: "t-1",
             title: "任务",
             status: "pending",
-            steps: [{ id: "s-1", title: "步骤", status: "pending" }],
           },
         ],
       },
@@ -274,6 +273,15 @@ console.log("\n面板接口顺带回传笔记：");
         tree.body?.notes?.[0]?.text === "用 build.ps1" &&
         tree.body?.notes?.[0]?.rev === 2,
       JSON.stringify(tree.body?.notes?.[0]),
+    );
+    check(
+      "面板数据里只有需求与任务两级：任务不带 steps，progress 只有任务",
+      tree.body?.requirements?.active?.[0]?.tasks?.length === 1 &&
+        !Object.hasOwn(tree.body.requirements.active[0].tasks[0], "steps") &&
+        tree.body?.progress?.length === 1 &&
+        tree.body.progress[0].id === "t-1" &&
+        !Object.hasOwn(tree.body.progress[0], "steps"),
+      JSON.stringify({ progress: tree.body?.progress, tasks: tree.body?.requirements?.active?.[0]?.tasks }),
     );
   } finally {
     rmSync(root, { recursive: true, force: true });

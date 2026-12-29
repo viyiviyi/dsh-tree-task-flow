@@ -10,7 +10,7 @@
  * 这一条只管三件事（见 `docs/09-需求与任务模型.md` §5）：
  *
  *   1. **看**：需求两个列表（活跃 / 已归档）+ 待确认的草稿，当前进行中的那条就地
- *      展开成任务与步骤；
+ *      展开成任务；
  *   2. **改**：用户改需求正文（标题 / 简介 / 详情）→ 点「确认变更」→ 落成**暂定版本**，
  *      等 AI 确认。改的时候**不动**正在生效的正文；
  *   3. **开始**：点某条需求的「开始」——这是能叫醒 AI 的三种动作之一（另外两种是
@@ -160,7 +160,7 @@ window.__ModuleLoader__.load({
 			return Array.isArray(data && data.notes) ? data.notes : [];
 		}
 
-		/** 一条需求的进度分数：任务与步骤都算，放弃的两边都不算。 */
+		/** 一条需求的进度分数：只算任务，放弃的不算。 */
 		function countOf(row) {
 			let total = 0;
 			let done = 0;
@@ -168,11 +168,6 @@ window.__ModuleLoader__.load({
 				if (task.status === "dropped") continue;
 				total += 1;
 				if (task.status === "done") done += 1;
-				for (const step of task.steps || []) {
-					if (step.status === "dropped") continue;
-					total += 1;
-					if (step.status === "done") done += 1;
-				}
 			}
 			return { total, done };
 		}
@@ -498,19 +493,6 @@ window.__ModuleLoader__.load({
 										"li",
 										{ key: task.id },
 										(task.status === "done" ? "✓ " : task.status === "dropped" ? "✗ " : "· ") + task.title,
-										(task.steps || []).length > 0
-											? h(
-													"ul",
-													{ className: "dsh-ttf-list" },
-													task.steps.map((step) =>
-														h(
-															"li",
-															{ key: step.id },
-															(step.status === "done" ? "✓ " : step.status === "dropped" ? "✗ " : "· ") + step.title,
-														),
-													),
-												)
-											: null,
 									),
 								),
 							),

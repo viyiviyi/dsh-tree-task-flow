@@ -196,13 +196,14 @@ check(
 check("文本不再声称检查点会拒绝别的工具", !/一律被拒|只放行/u.test(SECTION_TEXT));
 check("文本不再讲资料注入", !/资料注入|注入资料/u.test(SECTION_TEXT));
 check(
-  "提示词教了分层：需求、任务、步骤",
+  "提示词教了两层：需求、任务，不再提步骤",
   SECTION_TEXT.includes("需求") &&
-    SECTION_TEXT.includes("任务与步骤") &&
-    !SECTION_TEXT.includes("任务执行步骤三级"),
+    SECTION_TEXT.includes("任务") &&
+    !SECTION_TEXT.includes("步骤") &&
+    !SECTION_TEXT.includes("三级"),
 );
 check(
-  "段落不再重复拆分口径（任务归 plan、步骤归 plan）",
+  "段落不再重复拆分口径（任务归 plan）",
   !SECTION_TEXT.includes("一件能独立验收") && !SECTION_TEXT.includes("交付物"),
 );
 check("段落不再重复 result 写法（归 done）", !SECTION_TEXT.includes("result"));
@@ -211,15 +212,15 @@ check(
   SECTION_TEXT.includes("update") && SECTION_TEXT.includes("confirm"),
 );
 check(
-  "段落写明先有需求才有任务、先有任务才有步骤",
-  SECTION_TEXT.includes("先有已确认的需求") &&
-    SECTION_TEXT.includes("先有任务") &&
-    SECTION_TEXT.includes("结构先建好再动手"),
+  "段落写明先有已确认的需求才有任务，先建结构再动手",
+  SECTION_TEXT.includes("先有已确认的需求才有任务") &&
+    SECTION_TEXT.includes("结构先建好再动手") &&
+    !SECTION_TEXT.includes("先有任务才有步骤"),
   SECTION_TEXT,
 );
 check(
-  "段落要求每完成一个节点调用一次 done",
-  SECTION_TEXT.includes("每完成一个步骤") && SECTION_TEXT.includes("tree_task_done"),
+  "段落要求每完成一个任务或需求调用一次 done",
+  SECTION_TEXT.includes("每完成一个任务或需求") && SECTION_TEXT.includes("tree_task_done"),
 );
 check(
   "段落不出现内部机制词（折叠、游标、边界、面板行为）",

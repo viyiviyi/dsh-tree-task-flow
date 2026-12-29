@@ -340,7 +340,7 @@ function row(id, overrides) {
       updatedAt: 1,
       result: null,
       tasks: [
-        { id: "t-" + id, title: "任务一", status: "pending", result: null, steps: [{ id: "s-" + id, title: "步骤一", status: "pending" }] },
+        { id: "t-" + id, title: "任务一", status: "pending", result: null },
       ],
     },
     overrides || {},
@@ -400,7 +400,7 @@ console.log("\n需求条 · 收起与展开：");
   check("收起态只有一条（没有展开体）", folded !== null && !hasClass(folded, "dsh-ttf-body"));
   check("收起态报的是当前那条需求的标题", hasText(folded, "标题 R1"));
   check("状态标签是「进行中」", hasText(folded, "进行中"));
-  check("进度按当前那条算（1 个任务 + 1 个步骤 = 0/2）", hasText(folded, "0/2"));
+  check("进度只按任务算（1 个未完成任务 = 0/1）", hasText(folded, "0/1"));
   check("有暂停与展开两个按钮", byAria(folded, "暂停").length === 1 && byAria(folded, "展开").length === 1);
 
   const open = renderDock(data, { open: true });

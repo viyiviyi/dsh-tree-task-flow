@@ -161,10 +161,9 @@ function makeSession(id) {
 const root = mkdtempSync(join(tmpdir(), "tt-verify-interrupt-"));
 const store = createStore(root);
 
-/** 建一棵"进行中"的计划树：需求是开放的、任务下有未完成步骤。 */
+/** 建一棵"进行中"的计划树：需求是开放的、还有一个未完成任务。 */
 function seedPlan(sessionId) {
   const plan = createPlan({ title: "验证需求", tasks: [{ title: "任务一" }] });
-  addChildren(plan, plan.goals[0].tasks[0].id, [{ title: "步骤一" }, { title: "步骤二" }]);
   store.writePlan(sessionId, plan);
   return plan;
 }
@@ -267,7 +266,7 @@ try {
   );
   const reviveText = textOf(reviveMessage);
   check("正文点出中断码", reviveText.includes("TRANSPORT"), reviveText.slice(0, 60));
-  check("正文说清接下来做哪个步骤", reviveText.includes("步骤一"), reviveText.slice(0, 80));
+  check("正文说清接下来做哪个任务", reviveText.includes("任务一"), reviveText.slice(0, 80));
   check(
     "拉起后那个时刻被消费掉",
     store.readRevive(net)?.pending?.length === 3,
@@ -394,7 +393,7 @@ try {
   const doneAgent = makeAgent(done);
   doneCtx.agents.set(done, doneAgent);
   const donePlan = seedPlan(done);
-  for (const step of donePlan.goals[0].tasks[0].steps) step.status = "done";
+  donePlan.goals[0].tasks[0].status = "done";
   store.writePlan(done, donePlan);
   registerInterruptRecovery(doneCtx, { store, cfg: {}, pause: null });
   await doneCtx.fire("session/event", makeSession(done), {

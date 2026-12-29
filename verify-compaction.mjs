@@ -161,7 +161,6 @@ function makeStore({ withPlan = true } = {}) {
         sessionId: id,
         goal: null,
         task: null,
-        step: null,
         compactionNoticeAt: null,
         updatedAt: null,
       },

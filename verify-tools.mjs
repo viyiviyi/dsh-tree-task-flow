@@ -7,7 +7,7 @@
  *   2. 提出需求先落**草稿**，确认之后才进活跃列表。
  *   3. 需求的改法：AI 直接改（版本 +1）/ 确认用户暂定版本 / 有歧义就退回。
  *   4. 归档与完成正交；归档不返回整棵树。
- *   5. 任务与步骤的加法、完成时必须带 `result`、完成后的提示。
+ *   5. 给需求加任务、任务不能再拆、完成时必须带 `result`、完成后的提示。
  *   6. 查询：列表（含计数与展开）、一次查多条、版本历史、关键词。
  *   7. 笔记：写、覆盖、查。
  *   8. 任何返回都**不截断**结果文本。
@@ -128,8 +128,10 @@ console.log("\n场景 1 · 十个工具的注册表与 schema");
     create.description,
   );
   check(
-    "create 的说明写明需求是任务与步骤的容器",
-    create.description.includes("容器") && create.description.includes("挂在需求下面"),
+    "create 的说明写明需求是任务的容器，不再提步骤",
+    create.description.includes("需求是任务的容器") &&
+      create.description.includes("挂在需求下面") &&
+      !create.description.includes("步骤"),
     create.description,
   );
 
@@ -170,32 +172,43 @@ console.log("\n场景 1 · 十个工具的注册表与 schema");
     plan.description,
   );
   check(
-    "plan 的说明写明 parentId 的层级与前置：需求下加任务、任务下加步骤，需求须已确认",
-    plan.description.includes("需求编号时加任务") &&
-      plan.description.includes("任务 id 时加步骤") &&
-      plan.description.includes("须已确认"),
+    "plan 的说明写明只能给需求加任务、任务不能再拆、需求须已确认",
+    plan.description.includes("向需求追加任务") &&
+      plan.description.includes("parentId 是需求编号") &&
+      plan.description.includes("不能再拆") &&
+      plan.description.includes("须已确认") &&
+      !plan.description.includes("步骤"),
     plan.description,
   );
   check(
-    "start 的说明要求调用前先读取文件与文档，并写明折叠范围",
+    "start 的说明要求调用前先读取文件与文档，并写明完成任务不折叠、完成需求时从上一张折叠通告之后收到那次 done 之前且保留上一张通告",
     h.tools.get("tree_task_start").description.includes("调用前先读取") &&
-      h.tools.get("tree_task_start").description.includes("折叠"),
+      h.tools.get("tree_task_start").description.includes("完成任务也不折叠") &&
+      h.tools.get("tree_task_start").description.includes("完成需求时") &&
+      h.tools.get("tree_task_start").description.includes("从上一张折叠通告之后（此前没折叠过就从最前面）收到那次 done 之前") &&
+      h.tools.get("tree_task_start").description.includes("上一张折叠通告保留"),
     h.tools.get("tree_task_start").description,
   );
 
   check(
-    "done 的说明开头就是「完成步骤、任务或需求」",
-    done.description.startsWith("完成步骤、任务或需求"),
+    "done 的说明开头就是「完成任务或需求」",
+    done.description.startsWith("完成任务或需求"),
     done.description.slice(0, 40),
   );
   check(
-    "done 的说明讲清折叠范围与 result 要能独立看懂",
-    done.description.includes("折叠") && done.description.includes("独立看懂"),
+    "done 的说明讲清只有完成需求才折叠、从上一张折叠通告之后收到这次 done 之前并保留上一张通告，且 result 要能独立看懂",
+    done.description.includes("折叠只在完成需求时发生") &&
+      done.description.includes("完成任务不折叠") &&
+      done.description.includes("从上一张折叠通告之后（此前没折叠过就从最前面）到这次 done 之前") &&
+      done.description.includes("上一张折叠通告保留") &&
+      done.description.includes("result 仍留在计划树里") &&
+      !done.description.includes("步骤") &&
+      done.description.includes("独立看懂"),
     done.description.slice(-80),
   );
   check(
-    "done 的说明要求每完成一个步骤调用一次，不合并",
-    done.description.includes("每完成一个步骤调用一次") && done.description.includes("不要合并"),
+    "done 的说明要求每完成一个任务或需求调用一次，不合并",
+    done.description.includes("每完成一个任务或需求调用一次") && done.description.includes("不要合并"),
     done.description,
   );
   check(
@@ -465,7 +478,7 @@ console.log("\n场景 5 · 归档与前置");
 
 // ---------------------------------------------------------------- 场景 6
 
-console.log("\n场景 6 · 任务与步骤");
+console.log("\n场景 6 · 任务");
 {
   const h = makeHarness();
   await call(h, "s1", "tree_task_create", { detail: "x" });
@@ -477,8 +490,9 @@ console.log("\n场景 6 · 任务与步骤");
   });
   check("给需求加任务报「任务」", added.includes("added_tasks:") && added.includes("任务一"), added);
   check(
-    "加任务后（未开工）提示：可按需给任务加步骤、可用 start、完成后可用 done",
-    added.includes("任务下可按需再用 tree_task_plan（parentId 填任务 id）添加步骤；开始这条需求可用 tree_task_start id=R1；步骤完成后可用 tree_task_done 记录结果。") &&
+    "加任务后（未开工）提示：可用 start、任务完成后可用 done，且不再提步骤",
+    added.includes("开始这条需求可用 tree_task_start id=R1；任务完成后可用 tree_task_done 记录结果。") &&
+      !added.includes("步骤") &&
       !added.includes("下一步："),
     added,
   );
@@ -486,31 +500,36 @@ console.log("\n场景 6 · 任务与步骤");
 
   const plan = h.plans.get("s1");
   const taskA = plan.goals[0].tasks[0];
-  const steps = await call(h, "s1", "tree_task_plan", {
-    parentId: taskA.id,
-    children: [{ title: "步骤一" }],
-  });
-  check("给任务加步骤报「步骤」", steps.includes("added_steps:") && steps.includes("步骤一"), steps);
+  check("新任务不带 steps 字段", !Object.hasOwn(taskA, "steps"), JSON.stringify(taskA));
+  const tooDeep = await call(h, "s1", "tree_task_plan", { parentId: taskA.id, children: [{ title: "更深" }] });
   check(
-    "加步骤后（未开工）提示：可用 start、步骤完成后可用 done 记录结果",
-    steps.includes("开始这条需求可用 tree_task_start id=R1；步骤完成后可用 tree_task_done 记录结果。") &&
-      !steps.includes("下一步："),
-    steps,
+    "任务是最低一级，不能再往下加",
+    tooDeep.includes("最低一级") && tooDeep.includes("不能再拆") && tooDeep.includes("只能给需求追加任务"),
+    tooDeep,
   );
+  check("被拒后任务下没有多出任何东西", h.plans.get("s1").goals[0].tasks.length === 2 && !Object.hasOwn(taskA, "steps"));
 
-  const stepId = h.plans.get("s1").goals[0].tasks[0].steps[0].id;
-  const tooDeep = await call(h, "s1", "tree_task_plan", { parentId: stepId, children: [{ title: "更深" }] });
-  check("步骤是最低一级，不能再拆", tooDeep.includes("最低一级"), tooDeep);
-
-  const noResult = await call(h, "s1", "tree_task_done", { id: stepId });
+  const noResult = await call(h, "s1", "tree_task_done", { id: taskA.id });
   check("done 缺 result 被拒", noResult.includes("没有完成"), noResult);
-  check("被拒后节点状态不变", h.plans.get("s1").goals[0].tasks[0].steps[0].status === "pending");
+  check("被拒后节点状态不变", h.plans.get("s1").goals[0].tasks[0].status === "pending");
 
-  const doneStep = await call(h, "s1", "tree_task_done", { id: stepId, result: "这一步做了" });
+  const doneTask = await call(h, "s1", "tree_task_done", { id: taskA.id, result: "这个任务做了" });
   check(
-    "完成最后一个步骤后进入检查点（问这条任务算不算做完）",
-    doneStep.includes("检查点") && doneStep.includes("tree_task_done"),
-    doneStep,
+    "完成任务后记下结果并提示下一个任务还在",
+    doneTask.includes("任务已完成") &&
+      doneTask.includes("接下来需要进行任务") &&
+      doneTask.includes("任务二") &&
+      doneTask.includes("还剩 1 个任务") &&
+      !doneTask.includes("步骤") &&
+      taskA.status === "done" &&
+      taskA.result.text === "这个任务做了",
+    doneTask,
+  );
+  const stepsField = await call(h, "s1", "tree_task_status", { ids: ["R1"] });
+  check(
+    "状态详情里的任务没有 steps 字段",
+    stepsField.includes("tasks:") && stepsField.includes(taskA.id) && !stepsField.includes("steps:"),
+    stepsField,
   );
 
   const rename = await call(h, "s1", "tree_task_update", { id: taskA.id, title: "任务一（改名）" });
@@ -539,20 +558,19 @@ console.log("\n场景 6b · 开始需求");
   await call(h, "s1", "tree_task_requirement", { id: "R1", action: "confirm", title: "甲", intro: "简介一句" });
   await call(h, "s1", "tree_task_plan", { parentId: "R1", children: [{ title: "任务一" }] });
   const taskA = h.plans.get("s1").goals[0].tasks[0];
-  await call(h, "s1", "tree_task_plan", { parentId: taskA.id, children: [{ title: "步骤一" }] });
-  const stepA = h.plans.get("s1").goals[0].tasks[0].steps[0];
-  await call(h, "s1", "tree_task_done", { id: stepA.id, result: "这一步做了" });
+  await call(h, "s1", "tree_task_done", { id: taskA.id, result: "这个任务做了" });
 
   const text = await call(h, "s1", "tree_task_start", { id: "R1" });
   check("开始需求返回这条需求的详情",
     text.includes("R1 需求开始，需求详情：") && text.includes("requirement:") && text.includes("简介一句") && text.includes("任务一"),
     text);
-  check("步骤的 result 缩进在该步骤节点内（与 status 同级）",
-    text.includes("\n          result: 这一步做了"), text);
+  check("任务的 result 缩进在任务节点内（与 status 同级）",
+    text.includes("\n      result: 这个任务做了"), text);
   check("记下开始时间", typeof h.plans.get("s1").goals[0].startedAt === "number");
   check(
-    "start 返回附可选提示：任务与步骤可拆分，每完成一步/任务/需求调一次 done",
-    text.includes("任务与步骤都是可选的拆分方式：需要时可用 tree_task_plan 添加任务（parentId=R1）或步骤（parentId 填任务 id）；每完成一个步骤、任务或需求调用一次 tree_task_done。") &&
+    "start 返回附可选提示：任务可按需拆分，每完成一个任务或需求调一次 done",
+    text.includes("任务是可选的拆分方式：需要时可用 tree_task_plan 添加任务（parentId=R1）；每完成一个任务或需求调用一次 tree_task_done。") &&
+      !text.includes("步骤") &&
       !text.includes("下一步："),
     text,
   );
@@ -587,28 +605,20 @@ console.log("\n场景 6c · 提示随状态变化");
 
   const started = await call(h, "s5", "tree_task_start", { id: "R1" });
   check(
-    "开工返回：任务与步骤是可选的拆分方式，每完成一步/任务/需求调一次 done",
-    started.includes("任务与步骤都是可选的拆分方式：需要时可用 tree_task_plan 添加任务（parentId=R1）或步骤（parentId 填任务 id）；每完成一个步骤、任务或需求调用一次 tree_task_done。"),
+    "开工返回：任务是可选的拆分方式，每完成一个任务或需求调一次 done",
+    started.includes("任务是可选的拆分方式：需要时可用 tree_task_plan 添加任务（parentId=R1）；每完成一个任务或需求调用一次 tree_task_done。") &&
+      !started.includes("步骤"),
     started,
   );
 
   const addedTasks = await call(h, "s5", "tree_task_plan", { parentId: "R1", children: [{ title: "任务甲" }] });
   check(
-    "已开工加任务：提示可按需给任务加步骤，完成后可用 done",
-    addedTasks.includes("任务下可按需再用 tree_task_plan（parentId 填任务 id）添加步骤；步骤完成后可用 tree_task_done 记录结果。") &&
+    "已开工加任务：提示任务完成后可用 done，不再提步骤",
+    addedTasks.includes("任务完成后可用 tree_task_done 记录结果。") &&
       !addedTasks.includes("tree_task_start") &&
+      !addedTasks.includes("步骤") &&
       !addedTasks.includes("下一步："),
     addedTasks,
-  );
-
-  const taskId = h.plans.get("s5").goals[0].tasks[0].id;
-  const addedSteps = await call(h, "s5", "tree_task_plan", { parentId: taskId, children: [{ title: "步骤甲" }] });
-  check(
-    "已开工加步骤：提示步骤完成后可用 done 记录结果",
-    addedSteps.includes("步骤完成后可用 tree_task_done 记录结果。") &&
-      !addedSteps.includes("tree_task_start") &&
-      !addedSteps.includes("下一步："),
-    addedSteps,
   );
 
   const updated = await call(h, "s5", "tree_task_requirement", { id: "R1", action: "update", intro: "用户补充" });
@@ -620,7 +630,7 @@ console.log("\n场景 6c · 提示随状态变化");
   const reconfirmed = await call(h, "s5", "tree_task_requirement", { id: "R1", action: "confirm" });
   check(
     "已开工的需求重新确认：按新版本继续推进，不再提示 start",
-    reconfirmed.includes("修改后的版本已生效，可按新版本继续推进；每完成一个步骤、任务或需求调用一次 tree_task_done。") &&
+    reconfirmed.includes("修改后的版本已生效，可按新版本继续推进；每完成一个任务或需求调用一次 tree_task_done。") &&
       !reconfirmed.includes("tree_task_start") &&
       !reconfirmed.includes("下一步："),
     reconfirmed,
@@ -637,7 +647,7 @@ console.log("\n场景 6c · 提示随状态变化");
   const changed = await call(h, "s5", "tree_task_requirement", { id: "R1", action: "confirmChange" });
   check(
     "已开工的需求确认变更：按新版本继续推进",
-    changed.includes("修改后的版本已生效，可按新版本继续推进；每完成一个步骤、任务或需求调用一次 tree_task_done。") &&
+    changed.includes("修改后的版本已生效，可按新版本继续推进；每完成一个任务或需求调用一次 tree_task_done。") &&
       !changed.includes("下一步："),
     changed,
   );
