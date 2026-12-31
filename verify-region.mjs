@@ -9,7 +9,9 @@
  *     从最前面（系统提示词之后）开始收起；
  *   - 上一张折叠通告留在原位、不并入新通告；区间内夹着的真实折叠通告（旧版任务级留下的）
  *     随区间一起收走，其中的笔记捡回来；
- *   - 只有真正的折叠计数通告才是锚点，恢复续行、中断拉起、压缩提醒等插件通知不算；
+ *   - 折叠提示是「需求<编号>完成后此处自动隐藏了相关过程上下文。」（正文带
+ *     `tree_task消息：` 抬头，界面摘要带 `树形任务流 · ` 前缀），不再报条数或文件数；
+ *     新旧两种折叠通告都能当锚点，恢复续行、中断拉起、压缩提醒等插件通知不算；
  *   - 中间夹着真人消息且其后没有写进需求：整段不折；
  *   - 区间为空或只剩插件通知：什么都不注入。
  *
@@ -173,15 +175,28 @@ function otherNotice(session, label, text, id) {
   ).seq;
 }
 
+/** 折叠提示的那句话（不含抬头、前缀与句号）。 */
+const foldLead = (requirementId) => `需求${requirementId}完成后此处自动隐藏了相关过程上下文`;
+/** 注入上下文里的通告正文首行。 */
+const noticeText = (requirementId) => `tree_task消息：${foldLead(requirementId)}。`;
+/** 界面上那一行摘要。 */
+const noticeSummary = (requirementId) => `树形任务流 · ${foldLead(requirementId)}。`;
+/** 一条事件是不是现行折叠通告。 */
+const isNewFoldNotice = (event) => {
+  if (event?.type !== "user/message") return false;
+  const text = textOf(event);
+  return text.startsWith("tree_task消息：需求") && text.includes("完成后此处自动隐藏了相关过程上下文");
+};
+
 /** surface 上的折叠通告。 */
 function countNotices(session) {
-  return session.live().filter((seq) => textOf(session.eventAt(seq)).startsWith("tree_task消息：此处隐藏了")).length;
+  return session.live().filter((seq) => isNewFoldNotice(session.eventAt(seq))).length;
 }
 
 function noticesOf(session) {
   return session.live()
-    .map((seq) => ({ seq, text: textOf(session.eventAt(seq)) }))
-    .filter((item) => item.text.startsWith("tree_task消息：此处隐藏了"));
+    .map((seq) => ({ seq, text: textOf(session.eventAt(seq)), summary: session.eventAt(seq)?.data?.source?.summary }))
+    .filter((item) => isNewFoldNotice(session.eventAt(item.seq)));
 }
 
 function lastNotice(session) {
@@ -286,8 +301,10 @@ console.log("\n场景 3 · 首次完成需求：没有折叠通告，从最前�
   check("foldOnce 折成功", foldOnce(ctx, session, planWith(), storeWithNotes(), cursors) === true);
   const notice = lastNotice(session);
   check(`从最前面的整段 ${expectedHidden} 条收成一条通告`,
-    notice !== null && notice.text === `tree_task消息：此处隐藏了${expectedHidden}条过程上下文。`,
+    notice !== null && notice.text === noticeText("R1"),
     JSON.stringify(notice?.text));
+  check("通告摘要写的是「树形任务流 · 需求R1完成后此处自动隐藏了相关过程上下文。」",
+    notice !== null && notice.summary === noticeSummary("R1"), JSON.stringify(notice?.summary));
   check("上下文只剩系统提示词、通告、需求 done 的调用与返回",
     before(session) === JSON.stringify([0, notice.seq, d.call, d.result]), before(session));
   check("create 已随第一次折叠收走，需求 done 的调用返回还在",
@@ -388,9 +405,10 @@ console.log("\n场景 5 · 连续完成多条需求：上一张通告保留，�
   const n2 = notices2[notices2.length - 1];
   check("现在有两张通告，第一张原样保留在原来的位置",
     notices2.length === 2 && notices2[0].seq === n1.seq && notices2[0].text === n1.text, JSON.stringify(notices2));
-  check(`第二张通告只报这次收走的 ${hidden2} 条`,
-    hidden2 > 0 && n2.text === `tree_task消息：此处隐藏了${hidden2}条过程上下文。\n其中修改或生成了文件：\nC:/w/r2.js`,
+  check(`第二张通告写 R2 的新提示，并附上本次写入的文件（本次收走 ${hidden2} 条）`,
+    hidden2 > 0 && n2.text === `${noticeText("R2")}\n其中修改或生成了文件：\nC:/w/r2.js`,
     JSON.stringify(n2?.text));
+  check("第二张通告的摘要带的是 R2 的编号", n2.summary === noticeSummary("R2"), JSON.stringify(n2?.summary));
   check("新通告不重复列上一张通告里的文件",
     !n2.text.includes("r1.js"), JSON.stringify(n2.text));
   check("上下文变成：系统提示词、N1、N2、R2 done 的调用与返回",
@@ -423,8 +441,11 @@ console.log("\n场景 5 · 连续完成多条需求：上一张通告保留，�
     JSON.stringify(notices3));
   check("三张通告按顺序都还在表层，R3 done 在最末",
     before(session) === JSON.stringify([0, n1.seq, n2.seq, n3.seq, d3.call, d3.result]), before(session));
-  check("第三张通告条数等于本次收走的节点数",
-    n3.text.startsWith(`tree_task消息：此处隐藏了${range3.shadowed.length}条过程上下文。`), JSON.stringify(n3.text));
+  check("第三张通告写的是 R3 的编号、不再报条数",
+    n3.text === noticeText("R3"), JSON.stringify(n3.text));
+  check("三张通告的摘要分别写着自己需求的编号",
+    n1.summary === noticeSummary("R1") && n2.summary === noticeSummary("R2") && n3.summary === noticeSummary("R3"),
+    JSON.stringify([n1.summary, n2.summary, n3.summary]));
 }
 
 // ---------------------------------------------------------------- 场景 6
@@ -440,7 +461,7 @@ console.log("\n场景 6 · 首条需求紧接 create 就完成：从最前面收
     range !== null && range.from === 1 && range.shadowed.length === 2 && range.shadowed.includes(c.call) && range.shadowed.includes(c.result),
     JSON.stringify(range));
   check("没有真人消息，照折成 2 条通告", foldOnce(ctx, session, planWith("R1", "done")) === true &&
-    lastNotice(session)?.text === "tree_task消息：此处隐藏了2条过程上下文。", JSON.stringify(lastNotice(session)));
+    lastNotice(session)?.text === noticeText("R1"), JSON.stringify(lastNotice(session)));
   const after = session.live();
   check("折后只剩系统提示词、通告、done 的调用与返回",
     after.length === 4 && after[0] === 0 && after[1] === lastNotice(session).seq && after[2] === d.call && after[3] === d.result,
@@ -462,7 +483,7 @@ console.log("\n场景 7 · 只有工具调用、没有任何正文的需求照�
   check("只有调用与返回：区间是 create / confirm / start / plan 的 8 个节点",
     range !== null && range.from === 1 && range.shadowed.length === 8, JSON.stringify(range));
   check("照折成一条通告", foldOnce(ctx, session, planWith("R1", "done")) === true &&
-    lastNotice(session)?.text === "tree_task消息：此处隐藏了8条过程上下文。", JSON.stringify(lastNotice(session)));
+    lastNotice(session)?.text === noticeText("R1"), JSON.stringify(lastNotice(session)));
   check("所有调用返回都被收走，需求 done 的调用返回还在",
     [c, w, s, p].every((each) => !session.live().includes(each.call) && !session.live().includes(each.result)) &&
       session.live().includes(d.call) && session.live().includes(d.result));
@@ -564,6 +585,10 @@ console.log("\n场景 10 · 需求完成的通告附上改动文件与笔记");
       !notice.text.includes("用 build.ps1"),
     JSON.stringify(notice.text));
   check("通告不带活跃需求指针", !notice.text.includes("活跃需求"));
+  check("有文件与笔记时首行仍是新提示，条数不再出现",
+    notice.text.startsWith(`${noticeText("R1")}\n其中修改或生成了文件：`) &&
+      !notice.text.includes("条过程上下文") && notice.summary === noticeSummary("R1"),
+    JSON.stringify(notice));
   check("上下文只剩系统提示词、通告、需求 done 的调用返回",
     before(session) === JSON.stringify([0, notice.seq, d.call, d.result]), before(session));
 }
@@ -601,6 +626,7 @@ console.log("\n场景 11 · 区间内旧版任务级折叠通告随需求一起�
   check("照折", foldOnce(ctx, session, planWith("R1", "done"), storeWithNotes(newer)) === true);
   const notice = lastNotice(session);
   check("旧通告不在了，只剩一条新通告", !session.live().includes(oldNotice) && countNotices(session) === 1, before(session));
+  check("新通告用的是现行提示与 R1 编号", notice.text.startsWith(`${noticeText("R1")}\n这段里写过或改过的笔记：`), JSON.stringify(notice.text));
   check("旧通告里的笔记被捡回来：同名取新修订，没有新值的保留旧值",
     notice.text.includes("· 构建入口 (r2)：改用 build2.ps1") &&
       !notice.text.includes("用 build.ps1") &&
@@ -831,6 +857,48 @@ console.log("\n场景 17 · 注册到 agent/pre-step：完成任务不动，完�
   check("游标改为记下新的通告 N2", persisted.foldedAt === n2.seq, JSON.stringify(persisted));
   await handlers[0](payload, next);
   check("第二条需求折完后再跑 pre-step：仍只有两张通告", countNotices(session) === 2);
+}
+
+// ---------------------------------------------------------------- 场景 18
+
+console.log("\n场景 18 · 旧文案的折叠通告仍能当锚点：老会话升级后从它之后继续折");
+{
+  const session = makeSession();
+  boot(session);
+  // 旧版留在会话里的通告：正文是「此处隐藏了N条过程上下文。」，摘要是「树形任务流 · 此处隐藏了…」。
+  const legacyText = "tree_task消息：此处隐藏了7条过程上下文。";
+  const legacySeq = session.append(
+    "user/message",
+    {
+      id: "tt-fold-legacy-anchor",
+      role: "user",
+      content: [{ type: "text", text: legacyText }],
+      source: { kind: "plugin:dsh-tree-task-flow", form: "notice", summary: "树形任务流 · 此处隐藏了7条过程上下文" },
+    },
+    { surfaceOp: "append" },
+  ).seq;
+  const u2 = humanSay(session, "第二个需求");
+  const c2 = create(session, "c2", "R2");
+  work(session, 2);
+  const d2 = doneFor(session, "R2", "d-r2");
+  const live = session.live();
+
+  const range = foldRange(session, planWith("R2", "done"));
+  check("旧通告被认成锚点：区间从它之后开始，而不是折到最前面",
+    range !== null && range.from === live.indexOf(legacySeq) + 1, JSON.stringify(range));
+  check("旧通告不在折叠区间里，会原样留下",
+    range !== null && !range.shadowed.includes(legacySeq) &&
+      [u2, c2.call, c2.result].every((seq) => range.shadowed.includes(seq)),
+    JSON.stringify(range?.shadowed));
+  check("照折", foldOnce(ctx, session, planWith("R2", "done")) === true);
+  const notices = noticesOf(session);
+  check("旧通告原样保留，新通告用新文案并接在后面",
+    notices.length === 1 && session.live()[2] === legacySeq &&
+      textOf(session.eventAt(legacySeq)) === legacyText &&
+      notices[0].text === noticeText("R2") && notices[0].summary === noticeSummary("R2"),
+    JSON.stringify(notices));
+  check("折后是系统提示词、原用户消息、旧通告、新通告、R2 done 的调用返回",
+    before(session) === JSON.stringify([0, 1, legacySeq, notices[0].seq, d2.call, d2.result]), before(session));
 }
 
 // ---------------------------------------------------------------- 汇总
