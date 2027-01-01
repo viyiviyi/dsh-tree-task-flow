@@ -7,11 +7,15 @@
  *   - 完成需求：先找到这条需求自己的 `create` 确定「开始记录」的位置，再找它之前最近的一张
  *     折叠通告；新折叠从那张通告之后开始，到这次 `done` 的调用之前为止；此前没折叠过就
  *     从最前面（系统提示词之后）开始收起；
- *   - 上一张折叠通告留在原位、不并入新通告；区间内夹着的真实折叠通告（旧版任务级留下的）
- *     随区间一起收走，其中的笔记捡回来；
+ *   - 上一张现行折叠通告留在原位、不并入新通告；区间内夹着的旧版折叠通告随区间一起收走，
+ *     其中的笔记捡回来；
  *   - 折叠提示是「需求<编号>完成后此处自动隐藏了相关过程上下文。」（正文带
  *     `tree_task消息：` 抬头，界面摘要带 `树形任务流 · ` 前缀），不再报条数或文件数；
- *     新旧两种折叠通告都能当锚点，恢复续行、中断拉起、压缩提醒等插件通知不算；
+ *     只有现行通告能当锚点；恢复续行、中断拉起、压缩提醒等插件通知不算；
+ *   - 旧版折叠通告不能当锚点。表层还留着旧版通告、或第一张折叠通告之前有系统提示词
+ *     以外的内容，都算受污染的旧历史：从最前面重折一次，把旧通告与残留的旧真人消息
+ *     一起收走；修好后后续需求再按「上一张现行通告之后」接着折。已受 0.3.27 影响的
+ *     会话（自己的 create 已被收走、但表层还留着写着本需求的现行通告）也能这样修复；
  *   - 中间夹着真人消息且其后没有写进需求：整段不折；
  *   - 区间为空或只剩插件通知：什么都不注入。
  *
@@ -170,6 +174,34 @@ function otherNotice(session, label, text, id) {
       role: "user",
       content: [{ type: "text", text }],
       source: { kind: "plugin:dsh-tree-task-flow", form: "notice", summary: `树形任务流 · ${label}` },
+    },
+    { surfaceOp: "append" },
+  ).seq;
+}
+
+/** 模拟旧版折叠留下的通告（旧文案、旧摘要）。 */
+function legacyNotice(session, count, id) {
+  return session.append(
+    "user/message",
+    {
+      id: id ?? `tt-fold-legacy-${count}`,
+      role: "user",
+      content: [{ type: "text", text: `tree_task消息：此处隐藏了${count}条过程上下文。` }],
+      source: { kind: "plugin:dsh-tree-task-flow", form: "notice", summary: `树形任务流 · 此处隐藏了${count}条过程上下文` },
+    },
+    { surfaceOp: "append" },
+  ).seq;
+}
+
+/** 模拟现行插件留下的折叠通告（只用于构造已有历史，不经过 foldOnce）。 */
+function currentNotice(session, requirementId, id) {
+  return session.append(
+    "user/message",
+    {
+      id: id ?? `tt-fold-current-${requirementId}`,
+      role: "user",
+      content: [{ type: "text", text: noticeText(requirementId) }],
+      source: { kind: "plugin:dsh-tree-task-flow", form: "notice", summary: noticeSummary(requirementId) },
     },
     { surfaceOp: "append" },
   ).seq;
@@ -861,44 +893,158 @@ console.log("\n场景 17 · 注册到 agent/pre-step：完成任务不动，完�
 
 // ---------------------------------------------------------------- 场景 18
 
-console.log("\n场景 18 · 旧文案的折叠通告仍能当锚点：老会话升级后从它之后继续折");
+console.log("\n场景 18 · 旧版折叠通告不能当锚点：受污染的旧历史从最前面重折，修好后后续需求恢复按锚点接");
 {
   const session = makeSession();
-  boot(session);
-  // 旧版留在会话里的通告：正文是「此处隐藏了N条过程上下文。」，摘要是「树形任务流 · 此处隐藏了…」。
-  const legacyText = "tree_task消息：此处隐藏了7条过程上下文。";
-  const legacySeq = session.append(
-    "user/message",
-    {
-      id: "tt-fold-legacy-anchor",
-      role: "user",
-      content: [{ type: "text", text: legacyText }],
-      source: { kind: "plugin:dsh-tree-task-flow", form: "notice", summary: "树形任务流 · 此处隐藏了7条过程上下文" },
-    },
-    { surfaceOp: "append" },
-  ).seq;
+  const uOld = boot(session);
+  work(session, 2);
+  // 旧版算法从 create 返回之后起折：旧真人消息、早期过程留在前头，旧格式通告接在后面。
+  const legacy = legacyNotice(session, 7);
+  const dOld = doneFor(session, "R1", "d-old");
   const u2 = humanSay(session, "第二个需求");
   const c2 = create(session, "c2", "R2");
   work(session, 2);
   const d2 = doneFor(session, "R2", "d-r2");
-  const live = session.live();
 
   const range = foldRange(session, planWith("R2", "done"));
-  check("旧通告被认成锚点：区间从它之后开始，而不是折到最前面",
-    range !== null && range.from === live.indexOf(legacySeq) + 1, JSON.stringify(range));
-  check("旧通告不在折叠区间里，会原样留下",
-    range !== null && !range.shadowed.includes(legacySeq) &&
-      [u2, c2.call, c2.result].every((seq) => range.shadowed.includes(seq)),
+  check("旧通告不被认成锚点：区间从最前面（下标 1）开始",
+    range !== null && range.from === 1, JSON.stringify(range));
+  check("旧真人消息、旧通告、新建过程都被收进本次区间，不含 R2 done 的调用返回和系统提示词",
+    range !== null && [uOld, legacy, dOld.call, u2, c2.call, c2.result].every((seq) => range.shadowed.includes(seq)) &&
+      ![0, d2.call, d2.result].some((seq) => range.shadowed.includes(seq)),
     JSON.stringify(range?.shadowed));
   check("照折", foldOnce(ctx, session, planWith("R2", "done")) === true);
-  const notices = noticesOf(session);
-  check("旧通告原样保留，新通告用新文案并接在后面",
-    notices.length === 1 && session.live()[2] === legacySeq &&
-      textOf(session.eventAt(legacySeq)) === legacyText &&
-      notices[0].text === noticeText("R2") && notices[0].summary === noticeSummary("R2"),
-    JSON.stringify(notices));
-  check("折后是系统提示词、原用户消息、旧通告、新通告、R2 done 的调用返回",
-    before(session) === JSON.stringify([0, 1, legacySeq, notices[0].seq, d2.call, d2.result]), before(session));
+  const n2 = lastNotice(session);
+  check("折后只剩一张现行 R2 通告：旧通告与旧真人消息全部消失",
+    countNotices(session) === 1 && !session.live().includes(legacy) && !session.live().includes(uOld) &&
+      !session.live().includes(u2) && n2.text === noticeText("R2") && n2.summary === noticeSummary("R2"),
+    JSON.stringify(noticesOf(session)));
+  check("表层是系统提示词、新通告 R2、R2 done 的调用返回",
+    before(session) === JSON.stringify([0, n2.seq, d2.call, d2.result]), before(session));
+
+  // 修好之后历史干净：R3 应恢复「上一张现行通告之后」的锚点规则，不再重折。
+  humanSay(session, "第三个需求");
+  const c3 = create(session, "c3", "R3");
+  work(session, 2);
+  const d3 = doneFor(session, "R3", "d-r3");
+  const live = session.live();
+  const range3 = foldRange(session, planWith("R3", "done"));
+  check("后续需求：起点是上一张现行通告 N2 之后，不是最前面",
+    range3 !== null && range3.from === live.indexOf(n2.seq) + 1, JSON.stringify(range3));
+  check("照折", foldOnce(ctx, session, planWith("R3", "done")) === true);
+  const n3 = lastNotice(session);
+  check("N2 原样保留、新通告 N3 接在后面，表层只剩系统提示词与两张通告及 R3 done 返回",
+    countNotices(session) === 2 && session.live()[1] === n2.seq && session.live()[2] === n3.seq &&
+      !session.live().includes(c3.call) &&
+      before(session) === JSON.stringify([0, n2.seq, n3.seq, d3.call, d3.result]), before(session));
+}
+
+// ---------------------------------------------------------------- 场景 19
+
+console.log("\n场景 19 · Neutts 真实形状：旧版通告被当锚点后已折错的历史，自动从最前面重折修复");
+{
+  const session = makeSession();
+  const ctxHandlers = [];
+  const fakeCtx = {
+    on(name, fn) {
+      if (name === "agent/pre-step") ctxHandlers.push(fn);
+    },
+    logger: ctx.logger,
+  };
+  // 到 R6 完成那一步为止，表层按真实 Neutts 会话的最终形状构造：
+  // 系统提示词、开头残留的旧真人消息、旧版通告 N1/N2、0.3.27 折出的 N3–N6、R6 done 调用返回。
+  systemOnly(session);
+  const oldHuman = humanSay(session, "tts得支持get请求。");
+  const oldWork = session.append(
+    "assistant/message",
+    { message: { content: [{ type: "text", text: "旧的回答与早先的执行过程" }] } },
+    { surfaceOp: "append" },
+  ).seq;
+  const n1 = legacyNotice(session, 377, "tt-legacy-n1");
+  const n2 = legacyNotice(session, 112, "tt-legacy-n2");
+  const n3 = currentNotice(session, "R3");
+  const n4 = currentNotice(session, "R4");
+  const n5 = currentNotice(session, "R5");
+  const n6 = currentNotice(session, "R6");
+  const d6 = doneFor(session, "R6", "d-r6");
+  const answer = session.append(
+    "assistant/message",
+    { message: { content: [{ type: "text", text: "已经支持了。GET /v1/tts ……（答错成旧请求）" }] } },
+    { surfaceOp: "append" },
+  ).seq;
+  // R6 自己的 create 已被 0.3.27 的错误折叠收走。
+  const fakeStore = {
+    readPlan: () => planWith("R6", "done"),
+    readSurfaces: () => ({}),
+    writeSurfaces: () => {},
+    readNotes: () => ({ version: 1, items: [], updatedAt: null }),
+  };
+  registerRegion(fakeCtx, { store: fakeStore });
+  const payload = { agent: { session } };
+  const next = async () => ({ kind: "proceed" });
+  await (async () => {
+    const range = foldRange(session, planWith("R6", "done"));
+    check("受污染历史 + create 已不在 + 有写着 R6 的现行通告：仍能算出修复区间，从最前面开始",
+      range !== null && range.from === 1 && range.requirementId === "R6", JSON.stringify(range));
+    check("修复区间收走残留旧真人消息、旧过程、六张旧通告，不含 R6 done 调用返回与它之后的回答",
+      range !== null && [oldHuman, oldWork, n1, n2, n3, n4, n5, n6].every((seq) => range.shadowed.includes(seq)) &&
+        ![0, d6.call, d6.result, answer].some((seq) => range.shadowed.includes(seq)),
+      JSON.stringify(range?.shadowed));
+    await ctxHandlers[0](payload, next);
+    const notices = noticesOf(session);
+    const fixed = notices[0];
+    check("pre-step 自动重折：只剩一张新的 R6 现行通告",
+      notices.length === 1 && fixed.text === noticeText("R6") && fixed.summary === noticeSummary("R6"),
+      JSON.stringify(notices));
+    check("旧真人消息与所有旧通告都被收走，不再有把旧 GET 请求当成当前请求的残留",
+      [oldHuman, oldWork, n1, n2, n3, n4, n5, n6].every((seq) => !session.live().includes(seq)), before(session));
+    check("修好后表层是系统提示词、新的 R6 通告、R6 done 调用返回、之后已有的回答",
+      before(session) === JSON.stringify([0, fixed.seq, d6.call, d6.result, answer]), before(session));
+
+    const snap = before(session);
+    await ctxHandlers[0](payload, next);
+    check("修好后再跑 pre-step：不重复折、一个节点都不动",
+      before(session) === snap && noticesOf(session).length === 1, before(session));
+
+    // 修复后的会话下一轮需求：回到正常的锚点规则，保留修复通告。
+    humanSay(session, "新的需求");
+    create(session, "c7", "R7");
+    work(session, 2);
+    const d7 = doneFor(session, "R7", "d-r7");
+    const range7 = foldRange(session, planWith("R7", "done"));
+    check("修复后的下一条需求从新 R6 通告之后开始折",
+      range7 !== null && range7.from === session.live().indexOf(fixed.seq) + 1, JSON.stringify(range7));
+    check("照折", foldOnce(ctx, session, planWith("R7", "done")) === true);
+    const r7notice = lastNotice(session);
+    check("新 R6 通告保留、R7 通告接在后面",
+      noticesOf(session).length === 2 && session.live()[1] === fixed.seq && session.live()[2] === r7notice.seq &&
+        session.live().includes(d7.result), before(session));
+  })();
+}
+
+// ---------------------------------------------------------------- 场景 20
+
+console.log("\n场景 20 · 没有旧版通告，但第一张现行通告之前残留旧内容：同样从最前面重折");
+{
+  const session = makeSession();
+  const oldHuman = boot(session);
+  work(session, 2);
+  const oldWork = session.live().at(-1);
+  const first = currentNotice(session, "R1");
+  const u2 = humanSay(session, "第二个需求");
+  const c2 = create(session, "c2", "R2");
+  work(session, 2);
+  const d2 = doneFor(session, "R2", "d-r2");
+  const range = foldRange(session, planWith("R2", "done"));
+  check("首张通告之前有不是系统提示词的内容：判为受污染，区间从最前面开始",
+    range !== null && range.from === 1 && range.shadowed.includes(oldHuman) && range.shadowed.includes(first),
+    JSON.stringify(range));
+  check("照折", foldOnce(ctx, session, planWith("R2", "done")) === true);
+  const notice = lastNotice(session);
+  check("旧的残留内容与旧通告一起被收走，只剩新的 R2 通告",
+    countNotices(session) === 1 && !session.live().includes(first) && !session.live().includes(oldHuman) &&
+      !session.live().includes(u2) && !session.live().includes(oldWork) &&
+      before(session) === JSON.stringify([0, notice.seq, d2.call, d2.result]), before(session));
 }
 
 // ---------------------------------------------------------------- 汇总
